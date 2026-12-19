@@ -790,22 +790,38 @@ function effortFromKcal(kcal, min) {
   const r = kcal / min;
   return r < 4 ? 2 : r < 8 ? 3 : r < 11 ? 4 : 5;
 }
-/* Parse Shortcut text: groups of date-type-minutes[-kcal], e.g. "20261219-padel-75-640". Accepts hyphens, spaces or new lines. */
+/* Parse Shortcut text: groups of date[time]-type-minutes[-kcal], e.g. "20261219-padel-75-640" or "202612191930-other-75-640".
+   Accepts hyphens, spaces or new lines. */
 function parseHealth(text) {
   const out = [], skipped = [];
   const t = String(text || '').toLowerCase().replace(/([a-z])[ _]+(?=[a-z])/g, '$1').replace(/[^a-z0-9]+/g, '-');
-  const re = /(20\d{6})-([a-z]+)-(\d{1,4})(?:-(\d{1,5}))?(?=-20\d{6}-|-?$|-[a-z])/g;
+  const re = /(20\d{6})(\d{4})?-([a-z]+)-(\d{1,4})(?:-(\d{1,5}))?(?=-20\d{6}(?:\d{4})?-|-?$|-[a-z])/g;
   let m;
   while ((m = re.exec(t))) {
-    const [, d, type, mi, kc] = m;
+    const [, d, hm, type, mi, kc] = m;
     const date = d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6, 8);
     if (HK_SKIP.includes(type)) { skipped.push(type); continue; }
     const min = +mi, kcal = kc ? +kc : 0;
     if (!(min > 0)) continue;
-    out.push({ date, sport: HK_SPORT[type] || (SPORTS[type] ? type : 'other'), raw: type, min, kcal, effort: effortFromKcal(kcal, min), source: 'health' });
+    const time = hm && +hm.slice(0, 2) < 24 && +hm.slice(2) < 60 ? hm.slice(0, 2) + ':' + hm.slice(2) : '';
+    out.push({ date, time, sport: HK_SPORT[type] || (SPORTS[type] ? type : 'other'), raw: type, min, kcal, effort: effortFromKcal(kcal, min), source: 'health' });
   }
   return { acts: out, skipped };
 }
+/* Health logs every walk and commute as a workout. Sort imports into ones worth checking and ones to ignore:
+   shorter than minMin minutes, or lighter than minRate kcal per minute (when energy is known). */
+const HK_FILTER = { minMin: 20, minRate: 5 };
+function healthFilter(acts, opts) {
+  const o = { ...HK_FILTER, ...(opts || {}) };
+  const keep = [], short = [], light = [];
+  for (const a of acts) {
+    if (a.min < o.minMin) short.push(a);
+    else if (a.kcal > 0 && a.kcal / a.min < o.minRate) light.push(a);
+    else keep.push(a);
+  }
+  return { keep, short, light };
+}
+const healthKey = a => [a.date, a.time || '', a.raw, a.min].join('|');
 /* Turn activities into session-like records for the recovery functions. Exercise ids '@act-<Muscle>-<h|n>' resolve through actEx. */
 function activitySessions(acts) {
   return (acts || []).map(a => {
@@ -833,7 +849,7 @@ function splitFrequency(days, freq) {
   return { per: f, low, missing };
 }
 
-if (typeof module !== 'undefined') module.exports = { SPORTS, parseHealth, activitySessions, actEx, effortFromKcal, muscleStatus, MAP_MUSCLES, isJump, jumpPlan, exMuscles, muscleReady, nextSession, SPLITS, splitDays, dayOf, nextDay, muscleLast, recoveryWarnings, splitFrequency, MUSCLE_DEFAULT, MODES, EFFORT, EXP, suggest, deloadStatus, weeklySets, histFor, summarize, e1rm, roundW, daysBetween, addDays, fmtD, incFor };
+if (typeof module !== 'undefined') module.exports = { SPORTS, parseHealth, healthFilter, healthKey, HK_FILTER, activitySessions, actEx, effortFromKcal, muscleStatus, MAP_MUSCLES, isJump, jumpPlan, exMuscles, muscleReady, nextSession, SPLITS, splitDays, dayOf, nextDay, muscleLast, recoveryWarnings, splitFrequency, MUSCLE_DEFAULT, MODES, EFFORT, EXP, suggest, deloadStatus, weeklySets, histFor, summarize, e1rm, roundW, daysBetween, addDays, fmtD, incFor };
 
 /*
  * Benchmark lifts and how other exercises relate to them.

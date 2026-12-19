@@ -112,6 +112,8 @@ function fromDocs(docs) {
         saveLocal();
         setSync('cloud');
         render();
+        pullHealth();
+        if (HOSTED) loadHkToken();
         return;
       }
       if (snap.metadata.hasPendingWrites) return;
@@ -163,14 +165,68 @@ function addActs(list) {
   }
   return n;
 }
-/* Apple Health import: the Shortcut opens the app with #hk-<date>-<type>-<minutes>-<kcal>-... (only plain #names pass through). */
-function importHealthText(text) {
+/* Apple Health import. Health logs every walk and commute as a workout and often has no sport type (Zepp sends "Other"),
+   so imports go to a short list on Today where you keep or dismiss each one and pick the sport. Short or light ones are ignored. */
+const hkInbox = () => (S.meta && S.meta.hkInbox) || [];
+const hkCfg = () => ({ ...HK_FILTER, ...((S.meta && S.meta.hkCfg) || {}) });
+function importHealthText(text, quiet) {
   const r = parseHealth(text);
-  const n = addActs(r.acts);
-  const dup = r.acts.length - n;
-  toast(r.acts.length || r.skipped.length ? `Imported ${n} workout${n === 1 ? '' : 's'} from Apple Health${dup ? `, ${dup} already here` : ''}${r.skipped.length ? `, ${r.skipped.length} strength workout${r.skipped.length > 1 ? 's' : ''} skipped (log lifting here)` : ''}.${n ? ' Check the effort ratings on Today.' : ''}` : 'No workouts found in that text.');
-  return n;
+  const f = healthFilter(r.acts, hkCfg());
+  const seen = { ...((S.meta && S.meta.hkSeen) || {}) };
+  const inbox = [...hkInbox()];
+  let added = 0, dup = 0;
+  for (const a of f.keep) {
+    const key = healthKey(a);
+    if (seen[key] || inbox.some(x => x.key === key) || actArr().some(x => x.source === 'health' && x.date === a.date && Math.abs(x.min - a.min) <= 1)) { dup++; continue; }
+    const guess = HK_SPORT[a.raw] || (SPORTS[a.raw] && a.raw !== 'other' ? a.raw : (S.meta && S.meta.hkLast) || 'other');
+    inbox.push({ key, date: a.date, time: a.time, raw: a.raw, min: a.min, kcal: a.kcal, sport: guess, effort: a.effort });
+    added++;
+  }
+  if (added) put('meta', { ...S.meta, hkInbox: inbox });
+  const ign = f.short.length + f.light.length;
+  if (!quiet || added) toast(r.acts.length || r.skipped.length
+    ? `${added ? `${added} workout${added === 1 ? '' : 's'} to check on Today.` : 'No new workouts.'}${ign ? ` ${ign} short or light one${ign === 1 ? '' : 's'} (walks, commutes) ignored.` : ''}${r.skipped.length ? ` ${r.skipped.length} strength workout${r.skipped.length > 1 ? 's' : ''} skipped (log lifting here).` : ''}${dup && !added ? ' The rest were already checked.' : ''}`
+    : 'No workouts found in that text.');
+  return added;
 }
+/* Keep or dismiss an import; remember it either way so the next run does not bring it back. */
+function hkResolve(key, keepIt) {
+  const it = hkInbox().find(x => x.key === key);
+  if (!it) return;
+  const seen = {};
+  for (const [k, d] of Object.entries((S.meta && S.meta.hkSeen) || {})) if (daysBetween(d, today()) <= 30) seen[k] = d;
+  seen[key] = it.date;
+  const meta = { ...S.meta, hkInbox: hkInbox().filter(x => x.key !== key), hkSeen: seen };
+  if (keepIt && it.raw === 'other') {
+    meta.hkLast = it.sport;
+    meta.hkInbox = meta.hkInbox.map(x => x.raw === 'other' && x.sport === 'other' ? { ...x, sport: it.sport } : x);
+  }
+  put('meta', meta);
+  if (keepIt) {
+    const id = uid();
+    put('a_' + id, { id, date: it.date, sport: it.sport, min: it.min, effort: it.effort, kcal: it.kcal || 0, source: 'health', raw: it.raw, savedAt: Date.now() });
+  }
+}
+function hkReviewHtml() {
+  const list = hkInbox();
+  if (!list.length) return '';
+  const sel = it => `<select class="asport" data-hk="${esc(it.key)}" aria-label="Sport">${Object.entries(SPORTS).map(([k, x]) => `<option value="${k}"${k === it.sport ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select>`;
+  return `<div class="band hkrev"><h3>From Apple Health: ${list.length} to check</h3>
+    <p class="muted small">Keep real workouts and pick the sport. Dismiss anything that was just moving around.</p>
+    <ul class="acts">${list.map(it => `<li><span>${sel(it)} ${esc(it.min)} min${it.kcal ? ` · ${esc(it.kcal)} kcal` : ''} · ${esc(ago(it.date))}${it.time ? ' ' + esc(it.time) : ''}</span>
+      <span class="aeff" role="group" aria-label="Effort">${[1, 2, 3, 4, 5].map(n => `<button class="${it.effort === n ? 'on' : ''}" data-act="hk-eff" data-k="${esc(it.key)}" data-n="${n}" aria-label="Effort ${n}">${n}</button>`).join('')}</span>
+      <span class="hkb"><button class="sm" data-act="hk-keep" data-k="${esc(it.key)}">Keep</button><button class="sm ghost" data-act="hk-drop" data-k="${esc(it.key)}">Dismiss</button></span></li>`).join('')}</ul></div>`;
+}
+/* Hosted app: the Shortcut sends workouts to your account in the background; pick them up when the app opens. */
+function pullHealth() {
+  if (!window.trainlogAccount || !trainlogAccount.healthInbox || syncMode !== 'cloud') return;
+  trainlogAccount.healthInbox().then(texts => {
+    let n = 0;
+    for (const t of texts) n += importHealthText(t, true);
+    if (n && booted && view() === 'home') keep(render);
+  }, () => { });
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pullHealth(); });
 function checkHashImport() {
   const h = location.hash.slice(1);
   if (!/^hk-/i.test(h)) return false;
@@ -312,28 +368,53 @@ function actHtml() {
   const opts = Object.entries(SPORTS).map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join('');
   return `<section><h2>Other training</h2>
     <p class="muted">Sport and cardio count toward the body map and your rest advice. Padel, football and other jump-heavy sports load your legs like a plyometric session.</p>
+    ${hkReviewHtml()}
     ${list.length ? `<ul class="acts">${list.map(a => `<li><span><select class="asport" data-aid="${esc(a.id)}" aria-label="Sport">${Object.entries(SPORTS).map(([k, x]) => `<option value="${k}"${k === a.sport ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select> ${esc(a.min)} min · ${esc(ago(a.date))}${a.source === 'health' ? ' · Health' : ''}</span>
       <span class="aeff" role="group" aria-label="Effort">${[1, 2, 3, 4, 5].map(n => `<button class="${a.effort === n ? 'on' : ''}" data-act="act-eff" data-id="${esc(a.id)}" data-n="${n}" aria-label="Effort ${n}">${n}</button>`).join('')}</span>
       <button class="icon" data-act="act-rm" data-id="${esc(a.id)}" aria-label="Delete">✕</button></li>`).join('')}</ul><p class="muted small">Tap 1–5 to set how hard it was; imported workouts get a guess from calories per minute. If Zepp sends padel as "Other", pick Padel in the list.</p>` : ''}
     ${actForm ? `<div class="band form" id="actf"><div class="grid2"><label>Sport <select id="af-sport">${opts}</select></label><label>Date <input id="af-date" type="date" value="${today()}"></label><label>Minutes <input id="af-min" inputmode="numeric" placeholder="e.g. 75"></label><label>Effort (1–5) <select id="af-eff">${[1, 2, 3, 4, 5].map(n => `<option${n === 3 ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div><div class="row"><button data-act="act-save">Save</button><button class="ghost" data-act="act-cancel">Cancel</button></div></div>`
       : `<div class="row"><button class="ghost" data-act="act-new">Log an activity</button></div>`}
     <details class="hk"><summary>Import from Apple Health (iPhone Shortcut)</summary>
-      <p>A Shortcut reads your recent workouts (for example padel from your band via Zepp) and opens this page with them. Set it up once:</p>
+      ${HOSTED ? hkHostedSteps() : `<p>A Shortcut reads your recent workouts (for example padel from your band via Zepp) and opens this page with them. Set it up once:</p>
       <ol>
         <li>In the Shortcuts app, tap <b>+</b> and name it <b>Send workouts</b>.</li>
         <li>Add <b>Find Health Samples</b>: Type <b>Workouts</b>, Start Date <b>is in the last 3 days</b>.</li>
-        <li>Add <b>Repeat with Each</b>. Inside it add a <b>Text</b> action with, separated by hyphens: <b>Start Date</b> (tap it, Date Format Custom, <b>yyyyMMdd</b>), <b>Type</b>, <b>Duration</b> (in minutes, rounded), <b>Total Energy</b> (rounded, optional). Example: <code>20261219-Padel-75-640</code>.</li>
+        <li>Add <b>Repeat with Each</b>. Inside it add a <b>Text</b> action with, separated by hyphens: <b>Start Date</b> (tap it, Date Format Custom, <b>yyyyMMddHHmm</b>), <b>Type</b>, <b>Duration</b> (in minutes, rounded), <b>Total Energy</b> (rounded, optional). Example: <code>202612191930-Padel-75-640</code>.</li>
         <li>After End Repeat add <b>Combine Text</b> with <b>Custom</b> separator <code>-</code>, then <b>Replace Text</b>: find a space, replace with nothing.</li>
         <li>Add a <b>Text</b> action: <code>${esc(PAGE_URL)}#hk-</code> followed by the Updated Text. Then add <b>Open URLs</b>.</li>
         <li>Run it after training, or add an Automation (time of day, every evening) that runs it.</li>
       </ol>
-      <p class="muted">If the page opens without importing, add <b>Copy to Clipboard</b> before Open URLs, then paste the text here:</p>
-      <textarea id="hk-text" rows="3" placeholder="20261219-Padel-75-640"></textarea>
+      <p class="muted">If the page opens without importing, add <b>Copy to Clipboard</b> before Open URLs, then paste the text here:</p>`}
+      <textarea id="hk-text" rows="3" placeholder="202612191930-Other-75-640"></textarea>
       <div class="row"><button class="ghost" data-act="hk-import">Import pasted text</button></div>
-      <p class="muted small">Strength workouts are skipped because you log lifting here. Workouts already imported are not added twice.</p>
+      <p class="muted small">New workouts show up on Today for you to keep or dismiss. Workouts shorter than <input id="hk-min" class="tiny" inputmode="numeric" value="${hkCfg().minMin}" aria-label="Minimum minutes"> min or lighter than <input id="hk-rate" class="tiny" inputmode="decimal" value="${hkCfg().minRate}" aria-label="Minimum kcal per minute"> kcal per minute are ignored, which drops most walks and commutes. Strength workouts are skipped because you log lifting here. Nothing is added twice.</p>
     </details></section>`;
 }
 const PAGE_URL = 'https://claude.ai/artifact/MWLLN5Yvdz68iu95LvFqm8';
+/* Hosted app: the Shortcut posts straight to your account, so it can run as a silent evening automation. */
+function hkHostedSteps() {
+  if (syncMode === 'local') return '<p>Sign in first; the Shortcut sends workouts to your account.</p>';
+  const C = window.TRAINLOG_CONFIG || {};
+  return `<p>A Shortcut sends your recent workouts (for example from your band via Zepp) to your account in the background. Next time you open the app they show up on Today to check. Set it up once:</p>
+      <ol>
+        <li>In the Shortcuts app, tap <b>+</b> and name it <b>Send workouts</b>.</li>
+        <li>Add <b>Find Health Samples</b>: Type <b>Workouts</b>, Start Date <b>is in the last 3 days</b>.</li>
+        <li>Add <b>Repeat with Each</b>. Inside it add a <b>Text</b> action with, separated by hyphens: <b>Start Date</b> (tap it, Date Format <b>Custom</b>, <b>yyyyMMddHHmm</b>), <b>Type</b>, <b>Duration</b> (tap it, pick <b>Minutes</b>), <b>Total Energy</b>. Example: <code>202612191930-Other-75-640</code>.</li>
+        <li>After End Repeat add <b>Combine Text</b>, separator <b>Custom</b> <code>-</code>.</li>
+        <li>Add <b>Get Contents of URL</b> with this address: <code class="sel">${esc(C.url)}/rest/v1/rpc/hk_push</code> <button class="sm ghost" data-act="copy-t" data-t="${esc(C.url)}/rest/v1/rpc/hk_push">Copy</button><br>
+          Tap <b>Show More</b>. Method <b>POST</b>. Add a header: key <code>apikey</code>, value <code class="sel">${esc(C.key)}</code> <button class="sm ghost" data-act="copy-t" data-t="${esc(C.key)}">Copy</button><br>
+          Request Body <b>JSON</b>, two Text fields: <code>token</code> = your key below, and <code>payload</code> = <b>Combined Text</b>.</li>
+        <li>Run it once to test, then open this app. Then in Shortcuts go to <b>Automation</b> → <b>+</b> → <b>Time of Day</b>, every evening, <b>Run Immediately</b>, and pick Send workouts.</li>
+      </ol>
+      <p>Your key: <code id="hk-tok" class="sel">${esc(hkToken || '…')}</code> <button class="sm ghost" data-act="hk-tok">Copy key</button></p>
+      <p class="muted small">The key only lets the Shortcut add workouts to your list; it cannot read anything. Keep it private anyway. <button class="sm ghost" data-act="hk-newtok">Make a new key</button></p>
+      <p class="muted">Or paste the Combined Text here:</p>`;
+}
+let hkToken = null;
+function loadHkToken(fresh) {
+  if (!window.trainlogAccount || !trainlogAccount.healthToken) return;
+  trainlogAccount.healthToken(fresh).then(t => { hkToken = t; const el = $('#hk-tok'); if (el) el.textContent = t; if (fresh) toast('New key made. Put it in the Shortcut; the old one no longer works.'); }, () => toast('Could not reach your account for the key. Try again online.'));
+}
 function ago(d) {
   const n = daysBetween(d, today());
   return n === 0 ? 'today' : n === 1 ? 'yesterday' : n + ' days ago';
@@ -864,7 +945,13 @@ document.addEventListener('click', e => {
     }
     case 'act-eff': { const a = S.acts[b.dataset.id]; if (a) { put('a_' + a.id, { ...a, effort: +b.dataset.n }); keep(render); } break; }
     case 'act-rm': if (twoTap(b, 'arm' + b.dataset.id, 'Sure?')) { put('a_' + b.dataset.id, null); keep(render); } break;
-    case 'hk-import': { if (importHealthText($('#hk-text').value)) keep(render); break; }
+    case 'hk-import': { importHealthText($('#hk-text').value); keep(render); break; }
+    case 'hk-keep': hkResolve(b.dataset.k, true); keep(render); toast('Saved. It counts toward your recovery now.'); break;
+    case 'hk-drop': hkResolve(b.dataset.k, false); keep(render); break;
+    case 'hk-eff': put('meta', { ...S.meta, hkInbox: hkInbox().map(x => x.key === b.dataset.k ? { ...x, effort: +b.dataset.n } : x) }); keep(render); break;
+    case 'copy-t': navigator.clipboard.writeText(b.dataset.t).then(() => toast('Copied.'), () => toast('Copy blocked. Select the text and copy it.')); break;
+    case 'hk-tok': if (hkToken) navigator.clipboard.writeText(hkToken).then(() => toast('Key copied.'), () => toast('Copy blocked. Select the key and copy it.')); break;
+    case 'hk-newtok': if (twoTap(b, 'nt', 'Tap again: the old key stops working')) loadHkToken(true); break;
     case 'bm': { const m = b.dataset.m, st = muscleStatus(loadSessions(), exAny, P(), today()); $('#bm-info').textContent = bmInfo(m, st[m]); document.querySelectorAll('.bm-m').forEach(g => g.classList.toggle('sel', g.dataset.m === m)); break; }
     case 'dayfill': { const di = pick.day ?? nextUp().idx; const add = dayExercises(di).filter(id => !pick.ids.includes(id)); pick.ids = [...pick.ids, ...add]; keep(render); toast(add.length ? `Added ${add.length} exercise${add.length > 1 ? 's' : ''}. Remove or add any you like.` : 'Those are already picked.'); break; }
     case 'cday-add': $('#cday-list').insertAdjacentHTML('beforeend', dayRow()); updSplitNote(); break;
@@ -983,6 +1070,8 @@ document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'dlchk') pick.deload = t.checked;
   if (t.id === 'ordchk') pick.order = t.checked;
+  if (t.dataset.hk) { put('meta', { ...S.meta, hkInbox: hkInbox().map(x => x.key === t.dataset.hk ? { ...x, sport: t.value } : x) }); return; }
+  if (t.id === 'hk-min' || t.id === 'hk-rate') { const v = parseFloat(t.value); if (v >= 0 && v < 1000) put('meta', { ...S.meta, hkCfg: { ...((S.meta && S.meta.hkCfg) || {}), [t.id === 'hk-min' ? 'minMin' : 'minRate']: v } }); return; }
   if (t.dataset.aid && S.acts[t.dataset.aid]) { put('a_' + t.dataset.aid, { ...S.acts[t.dataset.aid], sport: t.value }); keep(render); return; }
   if (t.id === 'pf-split' || t.id === 'pf-freq' || t.closest?.('.cday')) updSplitNote();
   if (t.id === 'd-date' && S.draft) { S.draft.date = t.value || today(); saveDraft(); }

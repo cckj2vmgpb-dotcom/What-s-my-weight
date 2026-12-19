@@ -147,8 +147,30 @@
   }
   sb.auth.onAuthStateChange(ev => { if (ev === 'PASSWORD_RECOVERY') whenDom(setPassword); });
 
+  /* Apple Health: the Shortcut posts workouts with a private key into hk_inbox; the app picks them up here. */
+  async function healthToken(fresh) {
+    if (!userId) throw new Error('signed out');
+    if (!fresh) {
+      const r = await sb.from('hk_tokens').select('token').eq('user_id', userId).maybeSingle();
+      if (r.error) throw r.error;
+      if (r.data) return r.data.token;
+    }
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    const token = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    const w = await sb.from('hk_tokens').upsert({ user_id: userId, token }, { onConflict: 'user_id' });
+    if (w.error) throw w.error;
+    return token;
+  }
+  async function healthInbox() {
+    if (!userId) return [];
+    const r = await sb.from('hk_inbox').select('id,text').eq('user_id', userId).order('id');
+    if (r.error || !r.data.length) return [];
+    await sb.from('hk_inbox').delete().in('id', r.data.map(x => x.id));
+    return r.data.map(x => x.text);
+  }
+
   window.trainlogAccount = {
-    show, signOut,
+    show, signOut, healthToken, healthInbox,
     email: async () => { const s = await ready; return s ? s.user.email : null; },
     signedIn: () => !!userId
   };
