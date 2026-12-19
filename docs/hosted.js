@@ -3,6 +3,10 @@
    first, so the app works offline and catches up when the connection is back. */
 (function () {
   const C = window.TRAINLOG_CONFIG;
+  /* Coming back from Strava's sign-in: take the code out of the address before anything else reads it. */
+  const qs = new URLSearchParams(location.search);
+  const stravaReturn = qs.get('state') === 'strava' ? { code: qs.get('code'), error: qs.get('error'), scope: qs.get('scope') || '' } : null;
+  if (stravaReturn) history.replaceState(null, '', location.pathname + '#home');
   const sb = supabase.createClient(C.url, C.key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
   const OUT = 'trainlog-outbox';
   let outbox = {};
@@ -169,8 +173,35 @@
     return r.data.map(x => x.text);
   }
 
+  /* Strava runs through the "strava" Edge Function, which keeps the client secret and tokens. */
+  async function strava(action, extra) {
+    const r = await sb.functions.invoke('strava', { body: { action, ...(extra || {}) } });
+    if (r.error) {
+      let msg = r.error.message;
+      try { const b = await r.error.context.json(); if (b && b.error) msg = b.error; } catch (e) { }
+      throw new Error(msg);
+    }
+    return r.data;
+  }
+  function stravaConnect() {
+    const back = location.origin + location.pathname;
+    location.href = 'https://www.strava.com/oauth/authorize?client_id=' + encodeURIComponent(C.stravaClientId) +
+      '&response_type=code&approval_prompt=auto&scope=activity:read_all&state=strava&redirect_uri=' + encodeURIComponent(back);
+  }
+  if (stravaReturn) ready.then(async s => {
+    const note = t => whenDom(() => { const el = document.getElementById('toast'); if (el) { el.textContent = t; el.classList.add('on'); setTimeout(() => el.classList.remove('on'), 5000); } });
+    if (!s) return note('Sign in first, then connect Strava again.');
+    if (stravaReturn.error || !stravaReturn.code) return note('Strava was not connected.');
+    if (!/activity:read/.test(stravaReturn.scope)) return note('Strava was connected without access to activities. Connect again and leave "View data about your activities" ticked.');
+    try {
+      await strava('connect', { code: stravaReturn.code });
+      try { localStorage.removeItem('trainlog-v1-strava-t'); } catch (e) { }
+      location.reload();
+    } catch (e) { note('Could not connect Strava: ' + e.message); }
+  });
+
   window.trainlogAccount = {
-    show, signOut, healthToken, healthInbox,
+    show, signOut, healthToken, healthInbox, strava, stravaConnect,
     email: async () => { const s = await ready; return s ? s.user.email : null; },
     signedIn: () => !!userId
   };

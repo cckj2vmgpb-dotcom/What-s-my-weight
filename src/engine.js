@@ -782,8 +782,12 @@ const SPORTS = {
   other: { label: 'Other', load: { Quads: 0.4, Calves: 0.4, Glutes: 0.3 } }
 };
 /* Apple Health workout names (spaces removed, lower case) mapped to a sport. Strength workouts are skipped: lifting is logged here. */
-const HK_SPORT = { padel: 'padel', paddlesports: 'padel', racquetball: 'squash', tennis: 'tennis', tabletennis: 'other', squash: 'squash', badminton: 'badminton', soccer: 'soccer', football: 'soccer', americanfootball: 'soccer', australianfootball: 'soccer', rugby: 'soccer', basketball: 'basketball', volleyball: 'volleyball', handball: 'handball', running: 'running', run: 'running', outdoorrun: 'running', indoorrun: 'running', trackandfield: 'running', cycling: 'cycling', outdoorcycle: 'cycling', indoorcycle: 'cycling', hiking: 'hiking', walking: 'walking', swimming: 'swimming', poolswim: 'swimming', openwaterswim: 'swimming', rowing: 'rowing', rower: 'rowing', climbing: 'climbing', highintensityintervaltraining: 'hiit', hiit: 'hiit', crosstraining: 'hiit', mixedcardio: 'hiit', yoga: 'yoga', pilates: 'yoga', flexibility: 'yoga', mindandbody: 'yoga', cooldown: 'yoga' };
-const HK_SKIP = ['traditionalstrengthtraining', 'functionalstrengthtraining', 'strengthtraining', 'coretraining'];
+const HK_SPORT = { padel: 'padel', paddlesports: 'padel', racquetball: 'squash', tennis: 'tennis', tabletennis: 'other', squash: 'squash', badminton: 'badminton', soccer: 'soccer', football: 'soccer', americanfootball: 'soccer', australianfootball: 'soccer', rugby: 'soccer', basketball: 'basketball', volleyball: 'volleyball', handball: 'handball', running: 'running', run: 'running', outdoorrun: 'running', indoorrun: 'running', trackandfield: 'running', cycling: 'cycling', outdoorcycle: 'cycling', indoorcycle: 'cycling', hiking: 'hiking', walking: 'walking', swimming: 'swimming', poolswim: 'swimming', openwaterswim: 'swimming', rowing: 'rowing', rower: 'rowing', climbing: 'climbing', highintensityintervaltraining: 'hiit', hiit: 'hiit', crosstraining: 'hiit', mixedcardio: 'hiit', yoga: 'yoga', pilates: 'yoga', flexibility: 'yoga', mindandbody: 'yoga', cooldown: 'yoga',
+  /* Strava sport types */
+  ride: 'cycling', virtualride: 'cycling', ebikeride: 'cycling', mountainbikeride: 'cycling', emountainbikeride: 'cycling', gravelride: 'cycling', velomobile: 'cycling',
+  trailrun: 'running', virtualrun: 'running', walk: 'walking', hike: 'hiking', swim: 'swimming', virtualrow: 'rowing', rockclimbing: 'climbing',
+  crossfit: 'hiit', pickleball: 'tennis' };
+const HK_SKIP = ['traditionalstrengthtraining', 'functionalstrengthtraining', 'strengthtraining', 'coretraining', 'weighttraining'];
 /* Effort guess for imported workouts from energy per minute, when no rating is given. */
 function effortFromKcal(kcal, min) {
   if (!(kcal > 0) || !(min > 0)) return 3;
@@ -853,7 +857,7 @@ function splitFrequency(days, freq) {
   return { per: f, low, missing };
 }
 
-if (typeof module !== 'undefined') module.exports = { SPORTS, parseHealth, healthFilter, healthKey, HK_FILTER, activitySessions, actEx, effortFromKcal, muscleStatus, MAP_MUSCLES, isJump, jumpPlan, exMuscles, muscleReady, nextSession, SPLITS, splitDays, dayOf, nextDay, muscleLast, recoveryWarnings, splitFrequency, MUSCLE_DEFAULT, MODES, EFFORT, EXP, suggest, deloadStatus, weeklySets, histFor, summarize, e1rm, roundW, daysBetween, addDays, fmtD, incFor };
+if (typeof module !== 'undefined') module.exports = { HK_SPORT, HK_SKIP, SPORTS, parseHealth, healthFilter, healthKey, HK_FILTER, activitySessions, actEx, effortFromKcal, muscleStatus, MAP_MUSCLES, isJump, jumpPlan, exMuscles, muscleReady, nextSession, SPLITS, splitDays, dayOf, nextDay, muscleLast, recoveryWarnings, splitFrequency, MUSCLE_DEFAULT, MODES, EFFORT, EXP, suggest, deloadStatus, weeklySets, histFor, summarize, e1rm, roundW, daysBetween, addDays, fmtD, incFor };
 
 /*
  * Benchmark lifts and how other exercises relate to them.

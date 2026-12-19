@@ -56,3 +56,14 @@ begin
 end $$;
 revoke all on function public.hk_push(text, text) from public;
 grant execute on function public.hk_push(text, text) to anon, authenticated;
+
+-- Strava: tokens are only readable by the "strava" Edge Function (no policies = no access from the app).
+create table if not exists public.strava_tokens (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  athlete_id bigint,
+  access_token text not null,
+  refresh_token text not null,
+  expires_at bigint not null
+);
+alter table public.strava_tokens enable row level security;
+revoke all on public.strava_tokens from anon, authenticated;

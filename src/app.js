@@ -167,27 +167,51 @@ function addActs(list) {
 }
 /* Apple Health import. Health logs every walk and commute as a workout and often has no sport type (Zepp sends "Other"),
    so imports go to a short list on Today where you keep or dismiss each one and pick the sport. Short or light ones are ignored. */
+/* Imports whose type says nothing about the sport (Zepp's "Other", Strava's "Workout"). */
+const untyped = raw => !HK_SPORT[raw] && !(SPORTS[raw] && raw !== 'other');
 const hkInbox = () => (S.meta && S.meta.hkInbox) || [];
 const hkCfg = () => ({ ...HK_FILTER, ...((S.meta && S.meta.hkCfg) || {}) });
+/* Effort guess: average heart rate against an age-predicted maximum when known, otherwise energy per minute. */
+function effortGuess(a) {
+  const age = S.profile && S.profile.age;
+  if (a.hr > 0 && age > 0) { const p = a.hr / (220 - age); return p < 0.6 ? 2 : p < 0.7 ? 3 : p < 0.8 ? 4 : 5; }
+  return a.effort || effortFromKcal(a.kcal, a.min);
+}
 function importHealthText(text, quiet) {
   const r = parseHealth(text);
-  const f = healthFilter(r.acts, hkCfg());
-  const seen = { ...((S.meta && S.meta.hkSeen) || {}) };
+  return importActs(r.acts, r.skipped, quiet);
+}
+/* Put new workouts (from Health or Strava) on the list to check. Returns how many were added. */
+function importActs(acts, skipped, quiet) {
+  const f = healthFilter(acts, hkCfg());
+  const seen = (S.meta && S.meta.hkSeen) || {};
   const inbox = [...hkInbox()];
   let added = 0, dup = 0;
   for (const a of f.keep) {
-    const key = healthKey(a);
-    if (seen[key] || inbox.some(x => x.key === key) || actArr().some(x => x.source === 'health' && x.date === a.date && Math.abs(x.min - a.min) <= 1)) { dup++; continue; }
-    const guess = HK_SPORT[a.raw] || (SPORTS[a.raw] && a.raw !== 'other' ? a.raw : (S.meta && S.meta.hkLast) || 'other');
-    inbox.push({ key, date: a.date, time: a.time, raw: a.raw, min: a.min, kcal: a.kcal, sport: guess, effort: a.effort });
+    const key = a.key || healthKey(a);
+    if (seen[key] || inbox.some(x => x.key === key) || actArr().some(x => x.source === a.source && x.date === a.date && Math.abs(x.min - a.min) <= 1)) { dup++; continue; }
+    const guess = untyped(a.raw) ? (S.meta && S.meta.hkLast) || 'other' : HK_SPORT[a.raw] || a.raw;
+    inbox.push({ key, date: a.date, time: a.time, raw: a.raw, name: a.name || '', min: a.min, kcal: a.kcal, hr: a.hr || 0, sport: guess, effort: effortGuess(a), source: a.source || 'health' });
     added++;
   }
   if (added) put('meta', { ...S.meta, hkInbox: inbox });
   const ign = f.short.length + f.light.length;
-  if (!quiet || added) toast(r.acts.length || r.skipped.length
-    ? `${added ? `${added} workout${added === 1 ? '' : 's'} to check on Today.` : 'No new workouts.'}${ign ? ` ${ign} short or light one${ign === 1 ? '' : 's'} (walks, commutes) ignored.` : ''}${r.skipped.length ? ` ${r.skipped.length} strength workout${r.skipped.length > 1 ? 's' : ''} skipped (log lifting here).` : ''}${dup && !added ? ' The rest were already checked.' : ''}`
-    : 'No workouts found in that text.');
+  if (!quiet || added) toast(acts.length || skipped.length
+    ? `${added ? `${added} workout${added === 1 ? '' : 's'} to check on Today.` : 'No new workouts.'}${ign ? ` ${ign} short or light one${ign === 1 ? '' : 's'} (walks, commutes) ignored.` : ''}${skipped.length ? ` ${skipped.length} strength workout${skipped.length > 1 ? 's' : ''} skipped (log lifting here).` : ''}${dup && !added ? ' The rest were already checked.' : ''}`
+    : 'No workouts found.');
   return added;
+}
+/* Strava activities as returned by the hosted app's server function. */
+function importStrava(list, quiet) {
+  const acts = [], skipped = [];
+  for (const x of list || []) {
+    const raw = String(x.type || '').toLowerCase().replace(/[^a-z]/g, '');
+    if (HK_SKIP.includes(raw)) { skipped.push(raw); continue; }
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(x.start || '');
+    if (!m || !(x.min > 0)) continue;
+    acts.push({ key: 'strava-' + x.id, date: m[1], time: m[2], raw, name: x.name, min: x.min, kcal: x.kcal || 0, hr: x.hr || 0, effort: effortFromKcal(x.kcal, x.min), source: 'strava' });
+  }
+  return importActs(acts, skipped, quiet);
 }
 /* Keep or dismiss an import; remember it either way so the next run does not bring it back. */
 function hkResolve(key, keepIt) {
@@ -197,28 +221,47 @@ function hkResolve(key, keepIt) {
   for (const [k, d] of Object.entries((S.meta && S.meta.hkSeen) || {})) if (daysBetween(d, today()) <= 30) seen[k] = d;
   seen[key] = it.date;
   const meta = { ...S.meta, hkInbox: hkInbox().filter(x => x.key !== key), hkSeen: seen };
-  if (keepIt && it.raw === 'other') {
+  if (keepIt && untyped(it.raw)) {
     meta.hkLast = it.sport;
-    meta.hkInbox = meta.hkInbox.map(x => x.raw === 'other' && x.sport === 'other' ? { ...x, sport: it.sport } : x);
+    meta.hkInbox = meta.hkInbox.map(x => untyped(x.raw) && x.sport === 'other' ? { ...x, sport: it.sport } : x);
   }
   put('meta', meta);
   if (keepIt) {
     const id = uid();
-    put('a_' + id, { id, date: it.date, sport: it.sport, min: it.min, effort: it.effort, kcal: it.kcal || 0, source: 'health', raw: it.raw, savedAt: Date.now() });
+    put('a_' + id, { id, date: it.date, sport: it.sport, min: it.min, effort: it.effort, kcal: it.kcal || 0, source: it.source || 'health', raw: it.raw, savedAt: Date.now() });
   }
 }
 function hkReviewHtml() {
   const list = hkInbox();
   if (!list.length) return '';
   const sel = it => `<select class="asport" data-hk="${esc(it.key)}" aria-label="Sport">${Object.entries(SPORTS).map(([k, x]) => `<option value="${k}"${k === it.sport ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select>`;
-  return `<div class="band hkrev"><h3>From Apple Health: ${list.length} to check</h3>
+  return `<div class="band hkrev"><h3>New workouts: ${list.length} to check</h3>
     <p class="muted small">Keep real workouts and pick the sport. Dismiss anything that was just moving around.</p>
-    <ul class="acts">${list.map(it => `<li><span>${sel(it)} ${esc(it.min)} min${it.kcal ? ` · ${esc(it.kcal)} kcal` : ''} · ${esc(ago(it.date))}${it.time ? ' ' + esc(it.time) : ''}</span>
+    <ul class="acts">${list.map(it => `<li><span>${sel(it)} ${esc(it.min)} min${it.kcal ? ` · ${esc(it.kcal)} kcal` : ''} · ${esc(ago(it.date))}${it.time ? ' ' + esc(it.time) : ''}${it.hr ? ` · ♥ ${esc(it.hr)}` : ''}${it.name ? `<br><span class="muted small">${esc(it.source === 'strava' ? 'Strava' : 'Health')}: ${esc(it.name)}</span>` : ''}</span>
       <span class="aeff" role="group" aria-label="Effort">${[1, 2, 3, 4, 5].map(n => `<button class="${it.effort === n ? 'on' : ''}" data-act="hk-eff" data-k="${esc(it.key)}" data-n="${n}" aria-label="Effort ${n}">${n}</button>`).join('')}</span>
       <span class="hkb"><button class="sm" data-act="hk-keep" data-k="${esc(it.key)}">Keep</button><button class="sm ghost" data-act="hk-drop" data-k="${esc(it.key)}">Dismiss</button></span></li>`).join('')}</ul></div>`;
 }
 /* Hosted app: the Shortcut sends workouts to your account in the background; pick them up when the app opens. */
+let stravaOn = null, stravaBusy = false;
+function syncStrava(force) {
+  if (!window.trainlogAccount || !trainlogAccount.strava || syncMode !== 'cloud' || stravaBusy) return;
+  let last = 0; try { last = +localStorage.getItem(K + '-strava-t') || 0; } catch (e) { }
+  if (!force && Date.now() - last < 10 * 60000) {
+    if (stravaOn === null) trainlogAccount.strava('status').then(r => { stravaOn = !!r.connected; if (booted && view() === 'home') keep(render); }, () => { });
+    return;
+  }
+  stravaBusy = true;
+  trainlogAccount.strava('sync').then(r => {
+    stravaBusy = false;
+    try { localStorage.setItem(K + '-strava-t', String(Date.now())); } catch (e) { }
+    const was = stravaOn; stravaOn = !!r.connected;
+    const n = stravaOn ? importStrava(r.acts, !force) : 0;
+    if (r.error) toast(r.error);
+    if ((n || was !== stravaOn || force) && booted && view() === 'home') keep(render);
+  }, e => { stravaBusy = false; if (force) toast('Could not reach Strava: ' + (e && e.message || 'try again')); });
+}
 function pullHealth() {
+  syncStrava(false);
   if (!window.trainlogAccount || !trainlogAccount.healthInbox || syncMode !== 'cloud') return;
   trainlogAccount.healthInbox().then(texts => {
     let n = 0;
@@ -369,13 +412,13 @@ function actHtml() {
   return `<section><h2>Other training</h2>
     <p class="muted">Sport and cardio count toward the body map and your rest advice. Padel, football and other jump-heavy sports load your legs like a plyometric session.</p>
     ${hkReviewHtml()}
-    ${list.length ? `<ul class="acts">${list.map(a => `<li><span><select class="asport" data-aid="${esc(a.id)}" aria-label="Sport">${Object.entries(SPORTS).map(([k, x]) => `<option value="${k}"${k === a.sport ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select> ${esc(a.min)} min · ${esc(ago(a.date))}${a.source === 'health' ? ' · Health' : ''}</span>
+    ${list.length ? `<ul class="acts">${list.map(a => `<li><span><select class="asport" data-aid="${esc(a.id)}" aria-label="Sport">${Object.entries(SPORTS).map(([k, x]) => `<option value="${k}"${k === a.sport ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select> ${esc(a.min)} min · ${esc(ago(a.date))}${a.source === 'health' ? ' · Health' : a.source === 'strava' ? ' · Strava' : ''}</span>
       <span class="aeff" role="group" aria-label="Effort">${[1, 2, 3, 4, 5].map(n => `<button class="${a.effort === n ? 'on' : ''}" data-act="act-eff" data-id="${esc(a.id)}" data-n="${n}" aria-label="Effort ${n}">${n}</button>`).join('')}</span>
       <button class="icon" data-act="act-rm" data-id="${esc(a.id)}" aria-label="Delete">✕</button></li>`).join('')}</ul><p class="muted small">Tap 1–5 to set how hard it was; imported workouts get a guess from calories per minute. If Zepp sends padel as "Other", pick Padel in the list.</p>` : ''}
     ${actForm ? `<div class="band form" id="actf"><div class="grid2"><label>Sport <select id="af-sport">${opts}</select></label><label>Date <input id="af-date" type="date" value="${today()}"></label><label>Minutes <input id="af-min" inputmode="numeric" placeholder="e.g. 75"></label><label>Effort (1–5) <select id="af-eff">${[1, 2, 3, 4, 5].map(n => `<option${n === 3 ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div><div class="row"><button data-act="act-save">Save</button><button class="ghost" data-act="act-cancel">Cancel</button></div></div>`
       : `<div class="row"><button class="ghost" data-act="act-new">Log an activity</button></div>`}
-    <details class="hk"><summary>Import from Apple Health (iPhone Shortcut)</summary>
-      ${HOSTED ? hkHostedSteps() : `<p>A Shortcut reads your recent workouts (for example padel from your band via Zepp) and opens this page with them. Set it up once:</p>
+    <details class="hk"${HOSTED && stravaOn === false ? ' open' : ''}><summary>${HOSTED ? 'Import from Strava or Apple Health' : 'Import from Apple Health (iPhone Shortcut)'}</summary>
+      ${HOSTED ? stravaHtml() + `<details class="hk"><summary>Apple Health Shortcut instead</summary>${hkHostedSteps()}</details>` : `<p>A Shortcut reads your recent workouts (for example padel from your band via Zepp) and opens this page with them. Set it up once:</p>
       <ol>
         <li>In the Shortcuts app, tap <b>+</b> and name it <b>Send workouts</b>.</li>
         <li>Add <b>Find Health Samples</b>: Type <b>Workouts</b>, Start Date <b>is in the last 3 days</b>.</li>
@@ -409,6 +452,15 @@ function hkHostedSteps() {
       <p>Your key: <code id="hk-tok" class="sel">${esc(hkToken || '…')}</code> <button class="sm ghost" data-act="hk-tok">Copy key</button></p>
       <p class="muted small">The key only lets the Shortcut add workouts to your list; it cannot read anything. Keep it private anyway. <button class="sm ghost" data-act="hk-newtok">Make a new key</button></p>
       <p class="muted">Or paste the Combined Text here:</p>`;
+}
+function stravaHtml() {
+  if (syncMode === 'local') return '<p>Sign in first; Strava connects to your account.</p>';
+  const C = window.TRAINLOG_CONFIG || {};
+  if (!C.stravaClientId) return '<p class="muted">Strava is not set up yet.</p>';
+  if (stravaOn) return `<p><b>Strava is connected.</b> New activities (for example padel from Zepp) show up on Today to check each time you open the app.</p>
+      <div class="row"><button class="ghost" data-act="st-sync">Check Strava now</button><button class="ghost danger" data-act="st-off">Disconnect</button></div>`;
+  return `<p>Connect Strava once. If Zepp sends your workouts to Strava, they show up on Today to check, with the sport type when Zepp sends it.</p>
+      <div class="row"><button data-act="st-on">Connect Strava</button></div>`;
 }
 let hkToken = null;
 function loadHkToken(fresh) {
@@ -949,6 +1001,9 @@ document.addEventListener('click', e => {
     case 'hk-keep': hkResolve(b.dataset.k, true); keep(render); toast('Saved. It counts toward your recovery now.'); break;
     case 'hk-drop': hkResolve(b.dataset.k, false); keep(render); break;
     case 'hk-eff': put('meta', { ...S.meta, hkInbox: hkInbox().map(x => x.key === b.dataset.k ? { ...x, effort: +b.dataset.n } : x) }); keep(render); break;
+    case 'st-on': trainlogAccount.stravaConnect(); break;
+    case 'st-sync': syncStrava(true); break;
+    case 'st-off': if (twoTap(b, 'stoff', 'Tap again to disconnect Strava')) trainlogAccount.strava('disconnect').then(() => { stravaOn = false; keep(render); toast('Strava disconnected.'); }); break;
     case 'copy-t': navigator.clipboard.writeText(b.dataset.t).then(() => toast('Copied.'), () => toast('Copy blocked. Select the text and copy it.')); break;
     case 'hk-tok': if (hkToken) navigator.clipboard.writeText(hkToken).then(() => toast('Key copied.'), () => toast('Copy blocked. Select the key and copy it.')); break;
     case 'hk-newtok': if (twoTap(b, 'nt', 'Tap again: the old key stops working')) loadHkToken(true); break;
