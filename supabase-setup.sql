@@ -67,3 +67,4 @@ create table if not exists public.strava_tokens (
 );
 alter table public.strava_tokens enable row level security;
 revoke all on public.strava_tokens from anon, authenticated;
+grant select, insert, update, delete on public.strava_tokens to service_role;
