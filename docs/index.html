@@ -966,7 +966,11 @@ function effortFromKcal(kcal, min) {
    Accepts hyphens, spaces or new lines. */
 function parseHealth(text) {
   const out = [], skipped = [];
-  const t = String(text || '').toLowerCase().replace(/([a-z])[ _]+(?=[a-z])/g, '$1').replace(/[^a-z0-9]+/g, '-');
+  const t = String(text || '').toLowerCase()
+    .replace(/\b(\d{1,2}):(\d{2}):(\d{2})\b/g, (_, h, m) => String(+h * 60 + +m))   /* 1:15:00 -> 75 */
+    .replace(/(\d)[.,]\d+/g, '$1')                                                   /* 75.4 -> 75, 640,2 -> 640 */
+    .replace(/\b(kcal|cal|calories|kilocalories|min|mins|minutes)\b/g, ' ')
+    .replace(/([a-z])[ _]+(?=[a-z])/g, '$1').replace(/[^a-z0-9]+/g, '-');
   const re = /(20\d{6})(\d{4})?-([a-z]+)-(\d{1,4})(?:-(\d{1,5}))?(?=-20\d{6}(?:\d{4})?-|-?$|-[a-z])/g;
   let m;
   while ((m = re.exec(t))) {
