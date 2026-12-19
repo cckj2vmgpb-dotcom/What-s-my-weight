@@ -177,9 +177,15 @@
   async function strava(action, extra) {
     const r = await sb.functions.invoke('strava', { body: { action, ...(extra || {}) } });
     if (r.error) {
-      let msg = r.error.message;
-      try { const b = await r.error.context.json(); if (b && b.error) msg = b.error; } catch (e) { }
-      throw new Error(msg);
+      let msg = r.error.message, status = 0;
+      try {
+        const res = r.error.context; status = res.status || 0;
+        const t = await res.text();
+        try { const b = JSON.parse(t); msg = b.error || b.message || b.msg || t; } catch (e) { if (t) msg = t; }
+      } catch (e) { }
+      if (status === 404) msg = 'the "strava" function was not found in Supabase (' + msg + ')';
+      else if (status === 401 && !/signed in/i.test(msg)) msg = 'Supabase blocked the call: turn off "Verify JWT" for the strava function (' + msg + ')';
+      throw new Error((status ? status + ': ' : '') + msg);
     }
     return r.data;
   }
