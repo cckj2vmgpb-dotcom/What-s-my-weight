@@ -1472,12 +1472,17 @@ function addActs(list) {
    so imports go to a short list on Today where you keep or dismiss each one and pick the sport. Short or light ones are ignored. */
 /* Imports whose type says nothing about the sport (Zepp's "Other", Strava's "Workout"). */
 const untyped = raw => !HK_SPORT[raw] && !(SPORTS[raw] && raw !== 'other');
+const hkEff = it => it.effSet ? it.effort : effortGuess(it);
 const hkInbox = () => (S.meta && S.meta.hkInbox) || [];
 const hkCfg = () => ({ ...HK_FILTER, ...((S.meta && S.meta.hkCfg) || {}) });
-/* Effort guess: average heart rate against an age-predicted maximum when known, otherwise energy per minute. */
+/* Effort guess: average heart rate as a share of max heart rate (220 minus age from your profile, 190 if no age is set).
+   Falls back to energy per minute when there is no heart rate. You can always change it before keeping the workout. */
 function effortGuess(a) {
-  const age = S.profile && S.profile.age;
-  if (a.hr > 0 && age > 0) { const p = a.hr / (220 - age); return p < 0.6 ? 2 : p < 0.7 ? 3 : p < 0.8 ? 4 : 5; }
+  if (a.hr > 0) {
+    const age = S.profile && S.profile.age;
+    const p = a.hr / (age > 0 ? 220 - age : 190);
+    return p < 0.6 ? 2 : p < 0.7 ? 3 : p < 0.8 ? 4 : 5;
+  }
   return a.effort || effortFromKcal(a.kcal, a.min);
 }
 function importHealthText(text, quiet) {
@@ -1512,7 +1517,7 @@ function importStrava(list, quiet) {
     if (HK_SKIP.includes(raw)) { skipped.push(raw); continue; }
     const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(x.start || '');
     if (!m || !(x.min > 0)) continue;
-    acts.push({ key: 'strava-' + x.id, date: m[1], time: m[2], raw, name: x.name, min: x.min, kcal: x.kcal || 0, hr: x.hr || 0, effort: effortFromKcal(x.kcal, x.min), source: 'strava' });
+    acts.push({ key: 'strava-' + x.id, date: m[1], time: m[2], raw, name: x.name, min: x.min, kcal: x.kcal || 0, hr: x.hr || 0, effort: effortFromKcal(x.kcal, x.min), source: 'strava' }); /* replaced by effortGuess when there is a heart rate */
   }
   return importActs(acts, skipped, quiet);
 }
@@ -1531,7 +1536,7 @@ function hkResolve(key, keepIt) {
   put('meta', meta);
   if (keepIt) {
     const id = uid();
-    put('a_' + id, { id, date: it.date, sport: it.sport, min: it.min, effort: it.effort, kcal: it.kcal || 0, source: it.source || 'health', raw: it.raw, savedAt: Date.now() });
+    put('a_' + id, { id, date: it.date, sport: it.sport, min: it.min, effort: hkEff(it), kcal: it.kcal || 0, source: it.source || 'health', raw: it.raw, savedAt: Date.now() });
   }
 }
 function hkReviewHtml() {
@@ -1541,7 +1546,7 @@ function hkReviewHtml() {
   return `<div class="band hkrev"><h3>New workouts: ${list.length} to check</h3>
     <p class="muted small">Keep real workouts and pick the sport. Dismiss anything that was just moving around.</p>
     <ul class="acts">${list.map(it => `<li><span>${sel(it)} ${esc(it.min)} min${it.kcal ? ` · ${esc(it.kcal)} kcal` : ''} · ${esc(ago(it.date))}${it.time ? ' ' + esc(it.time) : ''}${it.hr ? ` · ♥ ${esc(it.hr)}` : ''}${it.name ? `<br><span class="muted small">${esc(it.source === 'strava' ? 'Strava' : 'Health')}: ${esc(it.name)}</span>` : ''}</span>
-      <span class="aeff" role="group" aria-label="Effort">${[1, 2, 3, 4, 5].map(n => `<button class="${it.effort === n ? 'on' : ''}" data-act="hk-eff" data-k="${esc(it.key)}" data-n="${n}" aria-label="Effort ${n}">${n}</button>`).join('')}</span>
+      <span class="aeff" role="group" aria-label="Effort">${[1, 2, 3, 4, 5].map(n => `<button class="${hkEff(it) === n ? 'on' : ''}" data-act="hk-eff" data-k="${esc(it.key)}" data-n="${n}" aria-label="Effort ${n}">${n}</button>`).join('')}</span>
       <span class="hkb"><button class="sm" data-act="hk-keep" data-k="${esc(it.key)}">Keep</button><button class="sm ghost" data-act="hk-drop" data-k="${esc(it.key)}">Dismiss</button></span></li>`).join('')}</ul></div>`;
 }
 /* Hosted app: the Shortcut sends workouts to your account in the background; pick them up when the app opens. */
@@ -2303,7 +2308,7 @@ document.addEventListener('click', e => {
     case 'hk-import': { importHealthText($('#hk-text').value); keep(render); break; }
     case 'hk-keep': hkResolve(b.dataset.k, true); keep(render); toast('Saved. It counts toward your recovery now.'); break;
     case 'hk-drop': hkResolve(b.dataset.k, false); keep(render); break;
-    case 'hk-eff': put('meta', { ...S.meta, hkInbox: hkInbox().map(x => x.key === b.dataset.k ? { ...x, effort: +b.dataset.n } : x) }); keep(render); break;
+    case 'hk-eff': put('meta', { ...S.meta, hkInbox: hkInbox().map(x => x.key === b.dataset.k ? { ...x, effort: +b.dataset.n, effSet: true } : x) }); keep(render); break;
     case 'st-on': trainlogAccount.stravaConnect(); break;
     case 'st-sync': syncStrava(true); break;
     case 'st-off': if (twoTap(b, 'stoff', 'Tap again to disconnect Strava')) trainlogAccount.strava('disconnect').then(() => { stravaOn = false; keep(render); toast('Strava disconnected.'); }); break;
