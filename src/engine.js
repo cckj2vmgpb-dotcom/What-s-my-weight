@@ -8,7 +8,7 @@
 const MODES = {
   performance: {
     label: 'Performance', short: 'Fast reps at moderate loads',
-    desc: 'Power and athletic quality. 30–70% of your max moved as fast as possible, low volume (at most 24 reps per exercise), far from failure.',
+    desc: 'Power and athletic quality. 30–70% of your max moved as fast as possible, about 5 sets per movement (push, pull, squat, hinge), far from failure.',
     comp: { rep: [3, 5], sets: 5, rest: '2–3 min' }, iso: { rep: [8, 12], sets: 2, rest: '1.5–2 min' },
     effort: [1, 2], vol: [6, 12], power: true,
     acsm: 'Power: loads of 30–70% 1RM, low-to-moderate volume (reps × sets ≤ 24), fast concentric phase, Olympic-style lifts help.'
@@ -123,11 +123,13 @@ function suggest(ex, hist, profile, opts) {
   const kind = ex.comp ? 'comp' : 'iso';
   const allValid = (hist || []).map(h => ({ ...h, s: summarize(h) })).filter(h => h.s);
   /* Optional undulating periodization: rotate rep zones from session to session (Zhang et al. 2026). */
-  const Z = profile.undulate && (!(ex.equip === 'bodyweight') || (M.power && kind === 'comp')) ? (UNDULATE[mode] || {})[kind] : null;
-  const zi = Z ? allValid.length % Z.length : null;
+  const Z = (profile.undulate || (M.power && opts.zone != null)) && (!(ex.equip === 'bodyweight') || (M.power && kind === 'comp')) ? (UNDULATE[mode] || {})[kind] : null;
+  const zi = Z ? (M.power && opts.zone != null ? opts.zone : allValid.length % Z.length) : null;
   const R = Z ? Z[zi].rep.slice() : M[kind].rep.slice();
   const exp = EXP[profile.exp] || EXP.intermediate;
   let sets = M[kind].sets + (ex.comp && mode === 'hypertrophy' ? exp.extraSet : 0);
+  /* Performance sessions share about 5 sets per movement between their lifts (see budgetSets). */
+  if (M.power && kind === 'comp' && opts.sets > 0) sets = Math.min(sets, opts.sets);
   const [lo, hi] = M.effort;
   const inc = incFor(ex, profile);
   const bw = ex.equip === 'bodyweight';
@@ -135,8 +137,8 @@ function suggest(ex, hist, profile, opts) {
   const flags = [];
   const out = { sets, reps: R[0], range: R, weight: null, rest: M[kind].rest, why, flags, inc, bw, zone: zi, zoneLabel: Z ? Z[zi].label : '' };
   if (Z && M.power) why.push(Z[zi].label === 'Heavy'
-    ? 'Heavy day: a few heavy reps at about 80% of your max build the strength that fast lifts draw on. Next time this lift is a fast day.'
-    : `Fast day: ${ex.equip === 'bodyweight' ? 'body weight only' : 'moderate loads'}, moved as fast as possible. Next time this lift is a heavy day.`);
+    ? 'Heavy day: a few heavy reps at about 80% of your max build the strength that fast lifts draw on.'
+    : `Fast day: ${ex.equip === 'bodyweight' ? 'body weight only' : 'moderate loads'}, moved as fast as possible.`);
   else if (Z) why.push(`Undulating plan: today is a ${Z[zi].label.toLowerCase()} day for this lift (${R[0]}–${R[1]} reps). Rotating heavy and lighter sessions works as well as steady progression for strength and power.`);
 
   const sameZone = Z ? allValid.filter(h => h.zone === zi && daysBetween(h.date, opts.today) <= 42) : [];
@@ -362,6 +364,28 @@ function finish(out, opts, M, ex, inc) {
   return out;
 }
 
+/*
+ * Performance mode: keep the estimated max moving. The load stops at 82.5% of the estimate, and easy sets there barely
+ * raise it, so weights would stall. When the last two heavy days were both easy (effort 1-2) at that limit, raise the
+ * estimate by one weight step; a heavy weight already done easily stays counted as 82.5%. Coaching rule, not from a study.
+ * Works on the whole load moved: pass body = body weight for bodyweight lifts.
+ */
+const HEAVY_TOP = 0.825;
+const heavyDays = (valid, today) => valid.filter(h => h.zone === 1 && !h.deload && daysBetween(h.date, today) <= 56);
+/* Effort up to 3 is on target for a heavy day, so never go below the last heavy weight after one: returns it, or 0. */
+function heavyFloor(valid, today) {
+  const h = heavyDays(valid, today)[0];
+  return h && h.s.effort <= 3 && h.s.minR >= 3 ? h.s.top : 0;
+}
+function raiseMax(e1, valid, inc, today, body) {
+  const heavy = heavyDays(valid, today).filter(h => !body || h.s.top > 0);
+  const easy = h => h.s.effort <= 2 && h.s.minR >= 3;
+  let m = Math.max(e1, ...heavy.filter(easy).map(h => (body + h.s.top) / HEAVY_TOP));
+  const lim = roundW(m * HEAVY_TOP - body, inc, 'down');
+  const raised = lim > 0 && heavy.length >= 2 && heavy.slice(0, 2).every(h => easy(h) && h.s.top >= lim);
+  if (raised) m = (body + lim + inc) / HEAVY_TOP;
+  return { e1: m, raised };
+}
 /* Performance mode, compound loaded lifts: prescribe by % of max (ACSM: 30–70% 1RM, reps × sets ≤ 24). */
 function applyPower(out, valid, ex, opts, M, inc, kind, profile) {
   if (!M.power || kind !== 'comp') return;
@@ -369,20 +393,23 @@ function applyPower(out, valid, ex, opts, M, inc, kind, profile) {
   const today = opts.today;
   const refs = valid.filter(h => daysBetween(h.date, today) <= 56).map(h => h.s.e1);
   refs.push(ex.base?.e1 || 0, opts.derived?.e1 || 0);
-  const e1 = Math.max(...refs);
-  if (!(e1 > 0)) return;
+  const seen = Math.max(...refs);
+  if (!(seen > 0)) return;
+  const { e1, raised } = raiseMax(seen, valid, inc, today, 0);
   const effs = valid.slice(0, 2).map(h => h.s.effort);
   if (out.zoneLabel === 'Heavy') {
     let hp = 0.8;
     if (effs.length === 2 && effs.every(e => e <= 2)) hp = 0.825;
     else if (effs.length && effs[0] >= 4) hp = 0.775;
     out.reps = 3;
-    out.sets = 3;
-    out.weight = roundW(e1 * hp, inc, 'down');
+    out.sets = Math.min(3, opts.sets || 3);
+    const calc = roundW(e1 * hp, inc, 'down'), keep = heavyFloor(valid, today);
+    out.weight = Math.max(calc, keep);
+    if (keep > calc) hp = keep / e1;
     out.rest = '3–4 min';
     out.target = '2–3';
     dropProg(out);
-    out.why.push(`Heavy: ${fmt1(hp * 100)}% of your estimated max (${fmt1(e1)} kg), 3 × 3 with about 2 reps left in each set. Full rest so every set is crisp.${hp > 0.8 ? ' Your last two sessions felt easy, so the load moves up.' : hp < 0.8 ? ' Last time was hard, so it is a bit lighter.' : ''}`);
+    out.why.push(`Heavy: ${Math.round(hp * 1000) / 10}% of your estimated max (${fmt1(e1)} kg), ${out.sets} × 3 with about 2 reps left in each set. Full rest so every set is crisp.${raised ? ' Your last two heavy days were easy at the limit, so your estimated max goes up one step.' : keep > calc ? ' Same weight as your last heavy day, because it was on target.' : hp > 0.8 ? ' Your last two sessions felt easy, so the load moves up.' : hp < 0.8 ? ' Last time was hard, so it is a bit lighter.' : ''}`);
     out.flags.push('power');
     return;
   }
@@ -390,7 +417,7 @@ function applyPower(out, valid, ex, opts, M, inc, kind, profile) {
   if (effs.length === 2 && effs.every(e => e <= 1)) pct = 0.67;
   else if (effs.length && effs[0] >= 3) pct = 0.55;
   out.reps = pct >= 0.65 ? 3 : pct >= 0.6 ? 4 : 5;
-  out.sets = Math.min(5, Math.floor(24 / out.reps));
+  out.sets = Math.min(opts.sets || 5, Math.floor(24 / out.reps));
   out.weight = roundW(e1 * pct, inc, 'down');
   dropProg(out);
   out.why.push(`Power: ${Math.round(pct * 100)}% of your estimated max (${fmt1(e1)} kg), ${out.sets} × ${out.reps} = ${out.sets * out.reps} total reps. Move every rep as fast as you can. End the set as soon as a rep is visibly slower than your first, even before the planned reps: fewer fast reps beat more slow ones, and a short set here doesn't count against you.${pct >= 0.65 ? ' Your last two sessions felt very easy, so the load moves up.' : effs[0] >= 3 ? ' Last time was hard, so it is a bit lighter to keep the reps fast.' : ''}`);
@@ -410,27 +437,31 @@ function applyPowerBw(out, valid, ex, opts, inc, profile) {
   }
   if (ex.base?.maxReps) mr.push(ex.base.maxReps);
   if (opts.derived?.maxReps) mr.push(opts.derived.maxReps);
-  const maxR = mr.length ? Math.max(...mr) : 0;
+  let maxR = mr.length ? Math.max(...mr) : 0;
   if (!(maxR > 0)) return;
+  let raised = false;
+  if (BW) { const r = raiseMax(BW * (1 + maxR / 30), valid, inc, today, BW); maxR = 30 * (r.e1 / BW - 1); raised = r.raised; }
   const effs = valid.slice(0, 2).map(h => h.s.effort);
   const easy = effs.length === 2 && effs.every(e => e <= (out.zoneLabel === 'Heavy' ? 2 : 1));
   const hardLast = effs.length && effs[0] >= (out.zoneLabel === 'Heavy' ? 4 : 3);
   dropProg(out);
   out.flags.push('power');
   if (out.zoneLabel === 'Heavy') {
-    out.sets = 3; out.rest = '3–4 min'; out.target = '2–3';
+    out.sets = Math.min(3, opts.sets || 3); out.rest = '3–4 min'; out.target = '2–3';
     if (!BW) {
       const lastAdd = Math.max(0, ...recent.map(h => h.s.top));
       out.weight = lastAdd; out.reps = 3;
-      out.why.push(`Heavy: 3 × 3${lastAdd ? ` at +${fmt1(lastAdd)} kg` : ''} with about 2 reps left in each set. Add your body weight in Profile so the app can set the added weight at about 80% of your max.`);
+      out.why.push(`Heavy: ${out.sets} × 3${lastAdd ? ` at +${fmt1(lastAdd)} kg` : ''} with about 2 reps left in each set. Add your body weight in Profile so the app can set the added weight at about 80% of your max.`);
       return;
     }
-    const hp = easy ? 0.825 : hardLast ? 0.775 : 0.8;
+    let hp = easy ? 0.825 : hardLast ? 0.775 : 0.8;
     const e1 = BW * (1 + maxR / 30);
-    const add = roundW(e1 * hp - BW, inc, 'down');
+    const calc = roundW(e1 * hp - BW, inc, 'down'), keep = heavyFloor(valid, today);
+    const add = Math.max(calc, keep);
+    if (keep > calc) hp = (BW + keep) / e1;
     if (add > 0) {
       out.weight = add; out.reps = 3;
-      out.why.push(`Heavy: body weight + ${fmt1(add)} kg is about ${fmt1(hp * 100)}% of your estimated max (${fmt1(e1)} kg in total), 3 × 3 with about 2 reps left. Full rest so every set is crisp.${hardLast ? ' Last time was hard, so it is a bit lighter.' : easy ? ' Your last two heavy days felt easy, so the load moves up.' : ''}`);
+      out.why.push(`Heavy: body weight + ${fmt1(add)} kg is about ${fmt1(hp * 100)}% of your estimated max (${fmt1(e1)} kg in total), ${out.sets} × 3 with about 2 reps left. Full rest so every set is crisp.${hardLast ? ' Last time was hard, so it is a bit lighter.' : raised ? ' Your last two heavy days were easy at the limit, so your estimated max goes up one step.' : keep > calc ? ' Same weight as your last heavy day, because it was on target.' : easy ? ' Your last two heavy days felt easy, so the load moves up.' : ''}`);
     } else {
       out.weight = 0; out.reps = clamp(Math.floor(maxR - 2), 1, 5);
       out.why.push(`Heavy: your body weight alone is already about ${Math.round(BW / e1 * 100)}% of your estimated max, so no added weight yet. ${out.sets} × ${out.reps} with about 2 reps left.`);
@@ -440,7 +471,7 @@ function applyPowerBw(out, valid, ex, opts, inc, profile) {
   const f = easy ? 0.5 : hardLast ? 0.35 : 0.42;
   out.weight = 0;
   out.reps = clamp(Math.round(maxR * f), 1, 6);
-  out.sets = Math.min(5, Math.floor(24 / out.reps));
+  out.sets = Math.min(opts.sets || 5, Math.floor(24 / out.reps));
   out.why.push(`Fast: body weight only, ${out.sets} × ${out.reps} (about ${Math.round(f * 100)}% of the ${Math.round(maxR)} reps you could do), each rep as explosive as you can. End the set as soon as a rep is visibly slower than your first; a short set doesn't count against you.${easy ? ' Your last sessions felt very easy, so the reps go up.' : hardLast ? ' Last time was hard, so fewer reps to keep them fast.' : ''}`);
 }
 /*
@@ -478,6 +509,67 @@ function jumpPlan(ex, hist, profile, opts) {
   else why.unshift(`Plyometrics (${({ low: 'low', mod: 'moderate', high: 'high' })[kind]} intensity): ${sets} × ${reps}, ${D.note}. End a set as soon as the rebounds get slower or lower.`);
   return { sets, reps, range: D.reps.slice(), weight: 0, rest: D.rest, why, flags, inc: 2.5, bw: true, zone: null, zoneLabel: '', target: '1–3', jump: true, e1: 0 };
 }
+/*
+ * Performance mode: plan sets by movement instead of by exercise. Each lift counts 1 set for its main movement and
+ * half a set for one it also trains (the direct = 1, indirect = 0.5 counting of Pelland et al. 2026 and Remmert et al.
+ * 2025, which they apply per muscle or lift; applying it per movement is our choice). For strength, extra sets in one
+ * session stop adding a detectable benefit at about 2 direct or 3.5 fractional sets, so each movement gets about 5 in
+ * total and no lift more than 4 (3 on heavy days). Jumps don't count.
+ */
+const MOVES = ['push', 'pull', 'squat', 'hinge'];
+const MOVE_TARGET = 5;
+const MOVE_MUSCLE = { Chest: { push: 1 }, Shoulders: { push: 1 }, Triceps: { push: 1 }, Back: { pull: 1 }, Biceps: { pull: 1 }, Quads: { squat: 1, hinge: 0.5 }, Hamstrings: { hinge: 1 }, Glutes: { hinge: 1 } };
+const MOVE_EX = {
+  deadlift: { hinge: 1, squat: 0.5 }, clean: { hinge: 1, squat: 0.5 }, thruster: { squat: 1, hinge: 0.5, push: 0.5 }, burpee: { push: 0.5, squat: 0.5 },
+  'leg-ext': { squat: 0.5 }, 'face-pull': { pull: 0.5 }, 'rear-fly': { pull: 0.5 }
+};
+/* Sets each set of an exercise counts for, per movement. Isolation work counts half. */
+function exMoves(ex) {
+  if (!ex || isJump(ex)) return {};
+  if (MOVE_EX[ex.id]) return MOVE_EX[ex.id];
+  const m = MOVE_MUSCLE[ex.muscle] || {};
+  return ex.comp ? m : Object.fromEntries(Object.entries(m).filter(([, v]) => v === 1).map(([k]) => [k, 0.5]));
+}
+/* items: [{ex, sets}] -> {push, pull, squat, hinge} */
+function moveTotals(items) {
+  const t = { push: 0, pull: 0, squat: 0, hinge: 0 };
+  for (const { ex, sets } of items) for (const [k, v] of Object.entries(exMoves(ex))) t[k] += v * sets;
+  return t;
+}
+/* Sets per compound lift, in session order: one each, then one more at a time, earlier lifts first, while every movement
+   the lift trains stays within the target. fixed: {id: sets} for exercises whose sets are already decided. */
+function budgetSets(exs, zone, fixed) {
+  fixed = fixed || {};
+  const cap = zone === 1 ? 3 : 4, out = {};
+  const lifts = exs.filter(ex => ex && ex.comp && !isJump(ex) && fixed[ex.id] == null);
+  for (const ex of lifts) out[ex.id] = 1;
+  const total = () => moveTotals(exs.filter(Boolean).map(ex => ({ ex, sets: fixed[ex.id] ?? out[ex.id] ?? MODES.performance.iso.sets })));
+  for (let more = true; more;) {
+    more = false;
+    for (const ex of lifts) {
+      if (out[ex.id] >= cap) continue;
+      const t = total();
+      if (Object.entries(exMoves(ex)).some(([k, v]) => t[k] + v > MOVE_TARGET)) continue;
+      out[ex.id]++; more = true;
+    }
+  }
+  return out;
+}
+/* Fast (0) or heavy (1) for the next performance session: the opposite of the last one that had any of these lifts, so
+   an upper/lower split still alternates within each day. Fast when there is nothing to go on or variation is off. */
+function sessionZone(s) {
+  if (s.zone != null) return s.zone;
+  const z = (s.entries || []).map(e => e.zone).filter(x => x === 0 || x === 1);
+  return z.length ? (z.filter(x => x === 1).length * 2 > z.length ? 1 : 0) : null;
+}
+function nextZone(sessions, ids, exById, profile) {
+  if (!profile.undulate) return 0;
+  const lifts = ids.filter(id => { const ex = exById(id); return ex && ex.comp && !isJump(ex); });
+  const last = sessions.filter(s => sessionZone(s) != null && (!lifts.length || (s.entries || []).some(e => lifts.includes(e.exId))))
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.savedAt || 0) - (a.savedAt || 0))[0];
+  return last ? 1 - sessionZone(last) : 0;
+}
+if (typeof module !== 'undefined') Object.assign(module.exports, { exMoves, moveTotals, budgetSets, nextZone, sessionZone, raiseMax });
 function holdAt(o, last, keepReps) {
   if (o.weight < last.top) return;
   o.weight = last.top;
