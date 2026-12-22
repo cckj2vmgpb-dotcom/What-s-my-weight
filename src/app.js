@@ -605,7 +605,8 @@ function v_train() {
   const warn = recoveryWarnings(pick.ids, loadSessions(), exAny, P(), today());
   const nJump = pick.ids.filter(id => isJump(exById(id))).length;
   return `
-  <header class="hero slim"><p class="kicker">New session</p><h1>What are you training today?</h1></header>
+  <header class="hero slim"><p class="kicker">New session</p><h1>What are you training today?</h1>
+  <p class="sub">Trained without the app? <button class="linkbtn" data-act="past">Log a past session</button></p></header>
   ${ds.length ? `<section><h2>Your split: ${esc(SPLITS[P().split]?.label || '')}</h2>
     ${ds.length > 1 ? `<div class="chips">${ds.map((d, i) => `<button class="chip${i === di ? ' on' : ''}" data-act="day" data-i="${i}">${esc(d.name)}${i === nx.idx ? ' · next' : ''}</button>`).join('')}</div>` : ''}
     <p class="muted">${ds.length > 1 ? (nx.last ? `Last time was ${esc(ds[nx.last.idx].name)}, ${esc(ago(nx.last.date))}, so ${esc(ds[nx.idx].name)} is next.` : `Start with ${esc(ds[nx.idx].name)}.`) : 'Every session trains the whole body.'} ${esc(ds[di].name)} covers ${esc(ds[di].muscles.join(', ').toLowerCase())}.${(() => { const ns = nextSession(loadSessions(), [ds[di]], exAny, P(), today()); return ns && ns.date > today() ? ` Its muscles are recovered ${esc(when(ns.date))}.` : ''; })()}</p>
@@ -666,6 +667,17 @@ function entryFor(id, sessions, p, t) {
   return { exId: id, sug, zone: sug.zone ?? null, effort: 0, note: '', sets: Array.from({ length: sug.sets }, () => ({ w: sug.weight == null ? '' : sug.weight, r: '', done: false })) };
 }
 
+/* A session done without the app: no plan, just empty rows to fill in. The weight starts from the last time you did it. */
+function pastEntry(id) {
+  const last = histFor(Object.values(S.sessions), id)[0];
+  const lw = last && last.sets && last.sets.length ? last.sets[0].w : '';
+  return { exId: id, sug: null, zone: null, effort: 0, note: '', sets: Array.from({ length: 3 }, () => ({ w: lw === 0 ? '' : lw, r: '', done: false })) };
+}
+function startPast() {
+  if (S.draft) { toast('Finish or discard the session you have open first.'); go('train'); return; }
+  put('draft', { stage: 'log', past: true, date: addDays(today(), -1), readiness: 'ok', deload: false, entries: [], started: Date.now() });
+  go('train');
+}
 /* ---------- train: log ---------- */
 function logView() {
   const D = S.draft;
@@ -695,15 +707,18 @@ function logView() {
     </article>`;
   }).join('');
   return `
-  <header class="hero slim"><p class="kicker">${D.editId ? 'Editing session' : D.deload ? 'Deload session' : 'Session in progress'}${D.readiness === 'low' ? ' · feeling rough' : ''}</p>
+  ${D.past ? `<header class="hero slim"><p class="kicker">Past session</p>
+  <h1>Log a session you did</h1>
+  <p class="sub">Set the date, add each exercise you did, and fill in kg and reps for every set. It counts toward your history, recovery and next plans like any session.</p>` : `<header class="hero slim"><p class="kicker">${D.editId ? 'Editing session' : D.deload ? 'Deload session' : 'Session in progress'}${D.readiness === 'low' ? ' · feeling rough' : ''}</p>
   <h1>Today's plan</h1>
-  <p class="sub">Tap ✓ when a set is done; it fills in the planned reps if you leave them empty. Change any number to what you actually did.</p>
+  <p class="sub">Tap ✓ when a set is done; it fills in the planned reps if you leave them empty. Change any number to what you actually did.</p>`}
   <label class="inline">Date <input type="date" id="d-date" value="${esc(D.date)}" max="${today()}"></label></header>
   <div class="cards">${cards}</div>
+  ${D.past && !D.entries.length ? '<section><p class="muted">No exercises yet. Add the first one below.</p></section>' : ''}
   <section class="addex"><label>Add an exercise <select id="addex"><option value="">Choose…</option>${allEx().filter(x => !D.entries.some(e => e.exId === x.id)).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label></section>
   <p id="err" class="err" role="alert"></p>
-  <section class="row"><button class="ghost danger" data-act="discard">${D.editId ? 'Cancel edit' : 'Discard session'}</button></section>
-  <div class="dock"><button class="big" data-act="finish">${D.editId ? 'Save changes' : 'Finish and save'}</button></div>`;
+  <section class="row"><button class="ghost danger" data-act="discard">${D.editId ? 'Cancel edit' : D.past ? 'Cancel' : 'Discard session'}</button></section>
+  <div class="dock"><button class="big" data-act="finish">${D.editId ? 'Save changes' : D.past ? 'Save past session' : 'Finish and save'}</button></div>`;
 }
 
 function finishSession() {
@@ -719,7 +734,7 @@ function finishSession() {
     entries.push({ exId: en.exId, sets, effort: en.effort, note: en.note || '', ...(en.zone != null ? { zone: en.zone } : {}) });
   });
   const err = $('#err');
-  if (!entries.length) { err.textContent = 'Log the reps of at least one set before saving.'; return; }
+  if (!entries.length) { err.textContent = D.past && !D.entries.length ? 'Add at least one exercise you did.' : 'Log the reps of at least one set before saving.'; return; }
   if (noW.length) {
     err.textContent = 'Enter the weight you used for every set you did.';
     $('#c' + noW[0]).scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -741,14 +756,15 @@ function finishSession() {
   put('s_' + id, { id, date: D.date || today(), readiness: D.readiness || 'ok', deload: !!D.deload, entries, savedAt: Date.now() });
   put('draft', null);
   go('home');
-  toast(D.editId ? 'Session updated.' : `Saved.${prs ? ` ${prs} new best${prs > 1 ? 's' : ''}!` : ''} Your next plan is ready whenever you are.`);
+  toast(D.editId ? 'Session updated.' : D.past ? `Past session from ${niceDate(D.date)} saved. Your next plans take it into account.` : `Saved.${prs ? ` ${prs} new best${prs > 1 ? 's' : ''}!` : ''} Your next plan is ready whenever you are.`);
 }
 
 /* ---------- history ---------- */
 function v_history() {
   const all = sessArr();
   return `<header class="hero slim"><p class="kicker">History</p><h1>${all.length} session${all.length === 1 ? '' : 's'} logged</h1>
-  <p class="sub">Logging older sessions? Start a session, set the date, and save.</p></header>
+  <p class="sub">Trained without the app? Add it here so your plans and recovery know about it.</p>
+  <div class="row"><button class="ghost" data-act="past">Log a past session</button></div></header>
   <section>${all.map(s => sessCard(s, true)).join('') || '<p class="muted">Nothing yet.</p>'}</section>`;
 }
 
@@ -1044,6 +1060,7 @@ document.addEventListener('click', e => {
       break;
     }
     case 'finish': finishSession(); break;
+    case 'past': startPast(); break;
     case 'discard': if (twoTap(b, 'discard', 'Tap again to discard')) { put('draft', null); go('home'); } break;
     case 'edit': {
       const s = S.sessions[b.dataset.id];
@@ -1145,7 +1162,7 @@ document.addEventListener('change', e => {
     $('#pb-extra').insertAdjacentHTML('beforeend', extraRow(ex));
   }
   if (t.id === 'addex' && t.value && S.draft) {
-    S.draft.entries.push(entryFor(t.value, Object.values(S.sessions), P(), today()));
+    S.draft.entries.push(S.draft.past ? pastEntry(t.value) : entryFor(t.value, Object.values(S.sessions), P(), today()));
     saveDraft(); keep(render);
   }
 });
