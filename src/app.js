@@ -10,7 +10,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const f1 = x => (Math.round(x * 10) / 10).toString();
 
 let S = { profile: null, meta: {}, draft: null, sessions: {}, custom: {}, acts: {} };
-let pick = { ids: [], q: '', m: '', readiness: 'ok', deload: null, order: true, day: null };
+let pick = { ids: [], q: '', m: '', readiness: 'ok', deload: null, order: true, day: null, zone: null };
 let col = null, ready = false;
 let syncMode = 'wait', booted = false;
 const dirty = new Set();
@@ -552,7 +552,7 @@ function sessCard(s, full) {
     const bw = ex.equip === 'bodyweight';
     return `<li><strong>${esc(ex.name)}</strong> <span>${e.sets.map(x => esc(setTxt(x, bw))).join(', ')}</span> <em class="eff e${e.effort}">${e.effort}/5</em>${e.note ? `<small>${esc(e.note)}</small>` : ''}</li>`;
   }).join('');
-  return `<article class="sess"><header><h3>${esc(niceDate(s.date))}</h3><span class="muted">${esc(ago(s.date))}</span>${s.deload ? '<span class="tag">Deload</span>' : ''}${s.readiness === 'low' ? '<span class="tag soft">Felt rough</span>' : ''}</header><ul>${rows}</ul>${full ? `<div class="row"><button class="ghost" data-act="edit" data-id="${esc(s.id)}">Edit</button><button class="ghost danger" data-act="del" data-id="${esc(s.id)}">Delete</button></div>` : ''}</article>`;
+  return `<article class="sess"><header><h3>${esc(niceDate(s.date))}</h3><span class="muted">${esc(ago(s.date))}</span>${s.zone != null ? `<span class="tag${s.zone ? '' : ' soft'}">${ZONES[s.zone]}</span>` : ''}${s.deload ? '<span class="tag">Deload</span>' : ''}${s.readiness === 'low' ? '<span class="tag soft">Felt rough</span>' : ''}</header><ul>${rows}</ul>${full ? `<div class="row"><button class="ghost" data-act="edit" data-id="${esc(s.id)}">Edit</button><button class="ghost danger" data-act="del" data-id="${esc(s.id)}">Delete</button></div>` : ''}</article>`;
 }
 
 /* ---------- splits ---------- */
@@ -603,6 +603,7 @@ function v_train() {
   const ds = days(), nx = nextUp();
   const di = pick.day ?? nx.idx;
   const warn = recoveryWarnings(pick.ids, loadSessions(), exAny, P(), today());
+  const perf = isPerf(), zone = pickZone();
   const nJump = pick.ids.filter(id => isJump(exById(id))).length;
   return `
   <header class="hero slim"><p class="kicker">New session</p><h1>What are you training today?</h1>
@@ -624,6 +625,13 @@ function v_train() {
     <div class="exlist">${shown.map(x => `<button class="ex${pick.ids.includes(x.id) ? ' on' : ''}" data-act="pick" data-id="${esc(x.id)}"><span>${esc(x.name)}</span><small>${esc(x.muscle)} · ${esc(x.equip)}</small></button>`).join('') || '<p class="muted">No match.</p>'}</div>
     <a class="more" href="#library" data-act="newex">Add your own exercise</a>
   </section>
+  ${perf ? `<section>
+    <h2>Fast or heavy?</h2>
+    <div class="seg" role="group" aria-label="Session type">${ZONES.map((l, k) => `<button class="${zone === k ? 'on' : ''}" aria-pressed="${zone === k}" data-act="zone" data-k="${k}">${l}</button>`).join('')}</div>
+    <p class="muted">${zone ? 'Heavy session: sets of 3 at about 80% of your max, long rests.' : 'Fast session: about 55–67% of your max, every rep as fast as you can.'} ${P().undulate
+      ? (pick.zone == null || pick.zone === nextZone(sessArr(), pick.ids, exById, P()) ? 'Picked for you: the app alternates fast and heavy.' : 'You changed this. The app would have picked the other one.')
+      : 'Every session is fast unless you pick heavy. <button class="linkbtn" data-act="vary-on">Alternate fast and heavy for me</button>'}</p>
+  </section>` : ''}
   <section>
     <h2>How do you feel today?</h2>
     <div class="seg">${[['low', 'Rough'], ['ok', 'Normal'], ['high', 'Great']].map(([k, l]) => `<button class="${pick.readiness === k ? 'on' : ''}" data-act="ready" data-k="${k}">${l}</button>`).join('')}</div>
@@ -631,16 +639,23 @@ function v_train() {
     <label class="check"><input type="checkbox" id="dlchk"${pick.deload ? ' checked' : ''}> Make this a deload session</label>
     <label class="check"><input type="checkbox" id="ordchk"${pick.order ? ' checked' : ''}> Put exercises in the best order${P().mode === 'strength' || P().mode === 'performance' ? ' (explosive lifts, then your benchmark lifts, then the rest)' : ' (big compound lifts before isolation)'}</label>
   </section>
-  <div class="dock"><button class="big" data-act="plan"${pick.ids.length ? '' : ' disabled'}>Get my plan${pick.ids.length ? ` for ${pick.ids.length} exercise${pick.ids.length > 1 ? 's' : ''}` : ''}</button></div>`;
+  <div class="dock"><button class="big" data-act="plan"${pick.ids.length ? '' : ' disabled'}${perf && pick.ids.length ? `>Get my ${ZONES[zone].toLowerCase()} plan` : '>Get my plan'}${pick.ids.length ? ` for ${pick.ids.length} exercise${pick.ids.length > 1 ? 's' : ''}` : ''}</button></div>`;
 }
 
+/* Performance sessions are fast or heavy as a whole; the choice is made here and stored with the session. */
+const ZONES = ['Fast', 'Heavy'];
+const isPerf = () => !!MODES[P().mode]?.power;
+const pickZone = () => pick.zone ?? nextZone(sessArr(), pick.ids, exById, P());
+const moveTxt = items => { const t = moveTotals(items); return MOVES.filter(k => t[k] > 0).map(k => `${k} ${f1(t[k])}`).join(' · '); };
 function buildPlan() {
   const p = P(), t = today();
   const sessions = Object.values(S.sessions);
   const ids = pick.order ? orderIds(pick.ids, p) : pick.ids;
-  const entries = ids.map(id => entryFor(id, sessions, p, t));
-  put('draft', { stage: 'log', date: t, readiness: pick.readiness, deload: !!pick.deload, entries, started: Date.now() });
-  pick = { ids: [], q: '', m: '', readiness: 'ok', deload: null, order: true, day: null };
+  const zone = isPerf() ? pickZone() : null;
+  const sets = zone != null ? budgetSets(ids.map(exById), zone) : {};
+  const entries = ids.map(id => entryFor(id, sessions, p, t, zone, sets[id]));
+  put('draft', { stage: 'log', date: t, readiness: pick.readiness, deload: !!pick.deload, ...(zone != null ? { zone } : {}), entries, started: Date.now() });
+  pick = { ids: [], q: '', m: '', readiness: 'ok', deload: null, order: true, day: null, zone: null };
   render(); scrollTo(0, 0);
 }
 /* ACSM 2026: strength gains are larger when a lift is trained at the start of the session.
@@ -653,6 +668,7 @@ function orderIds(ids, p) {
     /* Jumps first, while fresh: easy hops as a primer, then max jumps, then harder plyometrics. */
     if (isJump(ex)) return ex.jump === 'max' ? -2 : ex.lvl === 'low' ? -3 : -1;
     if (POWER_LIFTS.includes(id)) return 0;
+    if (p.mode === 'performance' && ex.comp && ex.equip === 'barbell' && (exMoves(ex).squat === 1 || exMoves(ex).hinge === 1)) return 1;
     if ((p.mode === 'strength' || p.mode === 'performance') && bench.includes(id)) return 1;
     if (ex.comp && ex.equip === 'barbell') return 2;
     if (ex.comp) return 3;
@@ -660,13 +676,22 @@ function orderIds(ids, p) {
   };
   return ids.map((id, i) => [id, i]).sort((x, y) => rank(x[0]) - rank(y[0]) || x[1] - y[1]).map(x => x[0]);
 }
-function entryFor(id, sessions, p, t) {
+/* zone: 0 fast, 1 heavy; sets: this lift's share of the session's sets per movement (both Performance mode only). */
+function entryFor(id, sessions, p, t, zone, sets) {
   const ex = exById(id);
   const derived = deriveBase(ex, resolver(sessions, p), p);
-  const sug = suggest(ex, histFor(sessions, id), p, { today: t, derived, readiness: (S.draft && S.draft.readiness) || pick.readiness, deload: S.draft ? S.draft.deload : !!pick.deload });
-  return { exId: id, sug, zone: sug.zone ?? null, effort: 0, note: '', sets: Array.from({ length: sug.sets }, () => ({ w: sug.weight == null ? '' : sug.weight, r: '', done: false })) };
+  const sug = suggest(ex, histFor(sessions, id), p, { today: t, derived, readiness: (S.draft && S.draft.readiness) || pick.readiness, deload: S.draft ? S.draft.deload : !!pick.deload, zone, sets });
+  if (sets) sug.why.push(`Sets are shared per movement: about ${MOVE_TARGET} each for push, pull, squat and hinge across the session. This lift gets ${sug.sets}.`);
+  return { exId: id, sug, zone: sug.zone ?? null, ...(sets ? { share: sets } : {}), effort: 0, note: '', sets: Array.from({ length: sug.sets }, () => ({ w: sug.weight == null ? '' : sug.weight, r: '', done: false })) };
 }
 
+/* Added during a session: it gets the sets its movements still have room for. */
+function addedEntry(id) {
+  const D = S.draft, fixed = {};
+  for (const en of D.entries) fixed[en.exId] = en.share || en.sets.length;
+  const sets = D.zone != null ? budgetSets([...D.entries.map(en => en.exId), id].map(exById), D.zone, fixed)[id] : undefined;
+  return entryFor(id, Object.values(S.sessions), P(), today(), D.zone, sets);
+}
 /* A session done without the app: no plan, just empty rows to fill in. The weight starts from the last time you did it. */
 function pastEntry(id) {
   const last = histFor(Object.values(S.sessions), id)[0];
@@ -710,7 +735,8 @@ function logView() {
   ${D.past ? `<header class="hero slim"><p class="kicker">Past session</p>
   <h1>Log a session you did</h1>
   <p class="sub">Set the date, add each exercise you did, and fill in kg and reps for every set. It counts toward your history, recovery and next plans like any session.</p>` : `<header class="hero slim"><p class="kicker">${D.editId ? 'Editing session' : D.deload ? 'Deload session' : 'Session in progress'}${D.readiness === 'low' ? ' · feeling rough' : ''}</p>
-  <h1>Today's plan</h1>
+  <h1>${D.editId || D.zone == null ? "Today's plan" : `${ZONES[D.zone]} session`}</h1>
+  ${D.zone != null && !D.editId ? `<p class="sub">${D.zone ? 'Sets of 3 at about 80% of your max, with long rests.' : 'Moderate loads, every rep as fast as you can.'} Planned sets per movement: ${esc(moveTxt(D.entries.filter(en => en.sug).map(en => ({ ex: exById(en.exId), sets: en.sug.sets }))) || 'none')}.</p>` : ''}
   <p class="sub">Tap ✓ when a set is done; it fills in the planned reps if you leave them empty. Change any number to what you actually did.</p>`}
   <label class="inline">Date <input type="date" id="d-date" value="${esc(D.date)}" max="${today()}"></label></header>
   <div class="cards">${cards}</div>
@@ -753,7 +779,7 @@ function finishSession() {
     const best = Math.max(0, ...histFor(prev, e.exId).map(h => summarize(h)?.e1 || 0));
     if (s && s.e1 > 0 && best > 0 && s.e1 > best) prs++;
   }
-  put('s_' + id, { id, date: D.date || today(), readiness: D.readiness || 'ok', deload: !!D.deload, entries, savedAt: Date.now() });
+  put('s_' + id, { id, date: D.date || today(), readiness: D.readiness || 'ok', deload: !!D.deload, ...(D.zone != null ? { zone: D.zone } : {}), entries, savedAt: Date.now() });
   put('draft', null);
   go('home');
   toast(D.editId ? 'Session updated.' : D.past ? `Past session from ${niceDate(D.date)} saved. Your next plans take it into account.` : `Saved.${prs ? ` ${prs} new best${prs > 1 ? 's' : ''}!` : ''} Your next plan is ready whenever you are.`);
@@ -935,7 +961,7 @@ function v_profile() {
     <label>Body weight, kg (optional) <input id="pf-bw" inputmode="decimal" value="${esc(p.bw || '')}"></label>
   </section>
   <section><label class="check"><input type="checkbox" id="pf-und"${p.undulate ? ' checked' : ''}> Vary my sessions (undulating periodization)</label>
-  <p class="muted">For Build strength and Build muscle, each lift rotates between heavy, moderate and light rep ranges from one session to the next instead of staying in one range. For Performance, main lifts alternate a fast day (55–67% of your max, moved fast) with a heavy day (about 80%, 3 × 3). Varying loads beat keeping them the same for strength in trained lifters (Moesgaard et al. 2022). A 2026 meta-analysis of 29 studies found this works as well as steady progression for strength, power and sprint speed, so pick whichever you enjoy. It's also a good switch when you plateau.</p></section>
+  <p class="muted">For Build strength and Build muscle, each lift rotates between heavy, moderate and light rep ranges from one session to the next instead of staying in one range. For Performance, whole sessions alternate: a fast one (55–67% of your max, moved fast), then a heavy one (about 80%, sets of 3). You see which one it is when you create a session and can switch it. Varying loads beat keeping them the same for strength in trained lifters (Moesgaard et al. 2022). A 2026 meta-analysis of 29 studies found this works as well as steady progression for strength, power and sprint speed, so pick whichever you enjoy. It's also a good switch when you plateau.</p></section>
   <section><h2>Training split</h2>
     <label>How you split your week <select id="pf-split">${Object.entries(SPLITS).map(([k, x]) => `<option value="${k}"${(p.split || 'none') === k ? ' selected' : ''}>${x.label}</option>`).join('')}</select></label>
     <div id="cdays"${p.split === 'custom' ? '' : ' hidden'}><p class="muted">Name each day and tick the muscles it trains. Days rotate in this order.</p><div id="cday-list" class="ests">${(p.days && p.days.length ? p.days : [null]).map(dayRow).join('')}</div><div class="row"><button class="ghost sm" data-act="cday-add">Add a day</button></div></div>
@@ -972,9 +998,10 @@ function v_profile() {
   <li><b>Other training.</b> Sport and cardio, logged by hand or imported from Apple Health, count toward recovery: each sport loads muscles by a rough profile (padel: mostly legs, some shoulder), 15 minutes of full involvement counting as one set. Jump-heavy sports rated 4–5 count as a hard session for the legs (72 h), like high-intensity plyometrics, because jump height and speed take longer to recover after them. Same-session cardio blunts explosive gains while 3+ h apart does not (Schumann et al., Sports Med 2021). These loads are estimates, not measurements.</li>
   <li><b>Body map.</b> Each session leaves sets × effort of fatigue on the muscles it trained, fading over that muscle's recovery time (about 48 h, 72 h after 6+ sets or a hard session, 24 h for core and calves). Compound lifts count half for their helper muscle, like triceps on bench press. Red means a lot of fatigue left, yellow some, green recovered. This is a rule of thumb built on the recovery studies above, not a measured value.</li>
   <li><b>Jumps and plyometrics.</b> Two kinds: max jumps and throws (single all-out reps with 30–60 s to reset between them) and plyometrics (short sets of quick rebounds, dosed by intensity). Low volumes work as well as high ones: about 42 jumps a session matched about 160, and 2 sessions a week matched more (Ramirez-Campillo et al., J Sports Sci Med 2020). So the plan keeps the dose small, eases off after a hard session, and puts jumps first in the session. Jumps count toward leg recovery; high-intensity plyometrics count as a hard session (72 h). Combining jumps with heavy lifting matched jumps alone for jump and sprint and added more strength (Wang et al., Front Physiol 2023).</li>
+  <li><b>Sets per movement (Performance mode).</b> Sets are planned per movement, not per exercise: about 5 each for push, pull, squat and hinge in a session. A lift counts 1 set for its main movement and half a set for one it also trains, so front squats count half for hinge and power cleans half for squat. This is the direct = 1, indirect = 0.5 counting that best explained results in a meta-analysis of 67 studies (Pelland et al., Sports Medicine 2026). Within one session, extra sets stopped adding a detectable strength benefit at about 2 direct sets of a lift, or roughly 3.5 fractional sets (Remmert et al., preprint 2025). Counting per movement and the target of 5 are the app's own choices; the studies counted per muscle or lift and measured strength and size, not power.</li>
   <li><b>Performance mode extras.</b> Sets end when reps slow down, because letting speed drop within a set made jump and sprint gains smaller (Jukic et al., Sports Medicine 2023). After a session rated 4–5 the next one waits 72 hours to progress, because jump height and bar speed were still 5–7% down at 48 hours after fatiguing sets (Pareja-Blanco et al., Sports 2019). "Vary my sessions" adds a heavy day, because periodized plans gave more 1RM strength than unvaried ones, especially in trained lifters (Moesgaard et al., Sports Medicine 2022). Bodyweight lifts like pull-ups and dips count your body weight plus any added kg as the load: fast days are body weight only (55–67% of max is usually less than your body weight), and heavy days add weight so the total is about 80% of your max.</li></ul>
   <h3 class="sp">Where the app goes beyond the research</h3>
-  <p class="muted">Neither paper tests rules for when to add weight from one session to the next. Session-to-session progression, effort-based weight changes, deloads, time-off adjustments, rest times, benchmark ratios and the forecast are common coaching practice, not ACSM recommendations. The paper also found periodization and rest times made little consistent difference.</p>
+  <p class="muted">Neither paper tests rules for when to add weight from one session to the next. Session-to-session progression (including raising your estimated max one step after two easy heavy days at the limit), effort-based weight changes, deloads, time-off adjustments, rest times, benchmark ratios and the forecast are common coaching practice, not ACSM recommendations. The paper also found periodization and rest times made little consistent difference.</p>
   <p class="muted">A guide, not medical advice. Stop if something hurts.</p></details>
   <details class="how"><summary>Backup and restore</summary>
   <p class="muted">${syncMode === 'local' ? 'Right now your data is only in this browser. ' : 'Your data is private to your account. '}Copy a backup now and then, and paste it here to restore.</p>
@@ -1032,6 +1059,8 @@ document.addEventListener('click', e => {
     case 'dayfill': { const di = pick.day ?? nextUp().idx; const add = dayExercises(di).filter(id => !pick.ids.includes(id)); pick.ids = [...pick.ids, ...add]; keep(render); toast(add.length ? `Added ${add.length} exercise${add.length > 1 ? 's' : ''}. Remove or add any you like.` : 'Those are already picked.'); break; }
     case 'cday-add': $('#cday-list').insertAdjacentHTML('beforeend', dayRow()); updSplitNote(); break;
     case 'cday-rm': b.closest('fieldset').remove(); updSplitNote(); break;
+    case 'zone': pick.zone = +b.dataset.k; keep(render); break;
+    case 'vary-on': put('profile', { ...P(), undulate: true }); pick.zone = null; keep(render); toast('Done. The app now alternates fast and heavy sessions.'); break;
     case 'ready': pick.readiness = b.dataset.k; b.parentNode.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); break;
     case 'newex': libEdit = 'new'; break;
     case 'plan': buildPlan(); break;
@@ -1052,7 +1081,7 @@ document.addEventListener('click', e => {
       const en = D.entries[i];
       const ok = setBase(en.exId, $('#e' + i + 'w')?.value, $('#e' + i + 'r')?.value);
       if (!ok) { toast('Enter a weight and reps (1–20), or max reps for bodyweight.'); break; }
-      const ne = entryFor(en.exId, Object.values(S.sessions), P(), today());
+      const ne = entryFor(en.exId, Object.values(S.sessions), P(), today(), D.zone, en.share);
       en.sug = ne.sug; en.zone = ne.zone;
       if (!en.sets.some(s => s.done)) en.sets = ne.sets;
       else en.sets.forEach(s => { if (!s.done) s.w = ne.sug.weight; });
@@ -1065,7 +1094,7 @@ document.addEventListener('click', e => {
     case 'edit': {
       const s = S.sessions[b.dataset.id];
       if (S.draft && S.draft.stage === 'log' && !S.draft.editId) { toast('Finish or discard your current session first.'); break; }
-      put('draft', { stage: 'log', editId: s.id, date: s.date, readiness: s.readiness, deload: s.deload, entries: s.entries.map(e => ({ exId: e.exId, sug: null, zone: e.zone ?? null, effort: e.effort, note: e.note || '', sets: e.sets.map(x => ({ ...x, done: true })) })) });
+      put('draft', { stage: 'log', editId: s.id, date: s.date, readiness: s.readiness, deload: s.deload, ...(s.zone != null ? { zone: s.zone } : {}), entries: s.entries.map(e => ({ exId: e.exId, sug: null, zone: e.zone ?? null, effort: e.effort, note: e.note || '', sets: e.sets.map(x => ({ ...x, done: true })) })) });
       go('train'); break;
     }
     case 'del': if (twoTap(b, 'del' + b.dataset.id, 'Tap again to delete')) { put('s_' + b.dataset.id, null); render(); toast('Session deleted.'); } break;
@@ -1162,7 +1191,7 @@ document.addEventListener('change', e => {
     $('#pb-extra').insertAdjacentHTML('beforeend', extraRow(ex));
   }
   if (t.id === 'addex' && t.value && S.draft) {
-    S.draft.entries.push(S.draft.past ? pastEntry(t.value) : entryFor(t.value, Object.values(S.sessions), P(), today()));
+    S.draft.entries.push(S.draft.past ? pastEntry(t.value) : addedEntry(t.value));
     saveDraft(); keep(render);
   }
 });
