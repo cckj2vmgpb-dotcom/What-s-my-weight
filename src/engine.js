@@ -70,6 +70,8 @@ const EQUIP_INC = { barbell: null, dumbbell: 2, machine: 5, cable: 2.5, kettlebe
 
 function incFor(ex, profile) {
   if (ex.inc > 0) return +ex.inc;
+  /* Two dumbbells: the total goes up by both steps. */
+  if (ex.equip === 'dumbbell' && !ex.one) return EQUIP_INC.dumbbell * 2;
   const d = EQUIP_INC[ex.equip];
   return d == null ? (+profile.inc || 2.5) : d;
 }
@@ -173,7 +175,7 @@ function suggest(ex, hist, profile, opts) {
     } else {
       out.reps = Math.round((R[0] + R[1]) / 2);
       out.weight = roundW(loadFor(base.e1 * (base.derived ? 0.9 : 0.95), out.reps, rir), inc, 'down');
-      if (base.derived) why.push(`Estimated from your ${base.src}: this exercise is typically about ${Math.round(base.ratio * 100)}% of ${base.via ? `a ${base.via}, which your ${base.src} also predicts` : 'it'}${ex.equip === 'dumbbell' ? ' per dumbbell' : ''}, so roughly ${fmt1(base.e1)} kg max here. Starting about 10% lighter because these ratios vary from person to person.`);
+      if (base.derived) why.push(`Estimated from your ${base.src}: this exercise is typically about ${Math.round(base.ratio * 100)}% of ${base.via ? `a ${base.via}, which your ${base.src} also predicts` : 'it'}${ex.equip === 'dumbbell' ? (ex.one ? ' (one dumbbell)' : ' (both dumbbells together)') : ''}, so roughly ${fmt1(base.e1)} kg max here. Starting about 10% lighter because these ratios vary from person to person.`);
       else why.push(`Based on your estimated max of ${fmt1(base.e1)} kg${base.r > 1 ? ` (from ${fmt1(base.w)} kg × ${base.r})` : ''}. The first session starts about 5% conservative.`);
     }
     why.push(valid.length ? 'You entered this estimate after your last log, so it replaces your history for today.' : 'After you log this, your real sessions take over the planning.');
@@ -521,7 +523,13 @@ const MOVE_TARGET = 5;
 const MOVE_MUSCLE = { Chest: { push: 1 }, Shoulders: { push: 1 }, Triceps: { push: 1 }, Back: { pull: 1 }, Biceps: { pull: 1 }, Quads: { squat: 1, hinge: 0.5 }, Hamstrings: { hinge: 1 }, Glutes: { hinge: 1 } };
 const MOVE_EX = {
   deadlift: { hinge: 1, squat: 0.5 }, clean: { hinge: 1, squat: 0.5 }, thruster: { squat: 1, hinge: 0.5, push: 0.5 }, burpee: { push: 0.5, squat: 0.5 },
-  'leg-ext': { squat: 0.5 }, 'face-pull': { pull: 0.5 }, 'rear-fly': { pull: 0.5 }
+  'leg-ext': { squat: 0.5 }, 'face-pull': { pull: 0.5 }, 'rear-fly': { pull: 0.5 },
+  'sq-clean': { hinge: 1, squat: 1 }, 'hang-clean': { hinge: 1, squat: 1 }, 'hang-pclean': { hinge: 1, squat: 0.5 }, 'clean-jerk': { hinge: 1, squat: 1, push: 0.5 },
+  snatch: { hinge: 1, squat: 1 }, 'power-snatch': { hinge: 1, squat: 0.5 }, 'hang-snatch': { hinge: 1, squat: 1 }, 'hang-psnatch': { hinge: 1, squat: 0.5 },
+  'clean-pull': { hinge: 1 }, 'snatch-pull': { hinge: 1 }, 'push-press': { push: 1, squat: 0.5 }, 'push-jerk': { push: 1, squat: 0.5 }, 'split-jerk': { push: 1, squat: 0.5 },
+  'db-snatch': { hinge: 1, squat: 0.5 }, 'db-clean': { hinge: 1, squat: 0.5 }, 'db-thruster': { squat: 1, hinge: 0.5, push: 0.5 }, 'db-push-press': { push: 1, squat: 0.5 },
+  'good-morning': { hinge: 1 }, 'sumo-dl': { hinge: 1, squat: 0.5 }, 'db-deadlift': { hinge: 1, squat: 0.5 }, 'db-hip-thrust': { hinge: 1 },
+  'bb-shrug': { pull: 0.5 }, 'db-shrug': { pull: 0.5 }, 'bb-upright': { pull: 0.5 }, 'db-upright': { pull: 0.5 }, 'db-pullover': { pull: 0.5 }
 };
 /* Sets each set of an exercise counts for, per movement. Isolation work counts half. */
 function exMoves(ex) {
@@ -954,27 +962,50 @@ if (typeof module !== 'undefined') module.exports = { HK_SPORT, HK_SKIP, SPORTS,
 /*
  * Benchmark lifts and how other exercises relate to them.
  * Ratios are rough coaching rules of thumb for estimated 1RM relative to the benchmark's 1RM
- * (dumbbell ratios are per dumbbell). Each entry lists sources in order of preference.
+ * (dumbbell ratios are for the total of both dumbbells, or the one dumbbell in one-arm lifts). Each entry lists sources in order of preference.
  * Bodyweight entries: {bw: fraction of body weight moved} turn a strength estimate into max reps.
  */
 const BENCHMARKS = ['squat', 'bb-bench', 'deadlift', 'ohp', 'pullup', 'bb-row'];
 const DERIVE = {
-  'bb-incline': [['bb-bench', 0.8]], 'db-bench': [['bb-bench', 0.37]], 'db-incline': [['bb-bench', 0.32]],
-  'db-fly': [['bb-bench', 0.14]], 'cable-fly': [['bb-bench', 0.15]], 'm-chest': [['bb-bench', 0.85]],
+  'bb-incline': [['bb-bench', 0.8]], 'db-bench': [['bb-bench', 0.74]], 'db-incline': [['bb-bench', 0.64]],
+  'db-fly': [['bb-bench', 0.28]], 'cable-fly': [['bb-bench', 0.15]], 'm-chest': [['bb-bench', 0.85]],
   'cgbp': [['bb-bench', 0.85]], 'skull': [['bb-bench', 0.3]], 'pushdown': [['bb-bench', 0.3]], 'oh-ext': [['bb-bench', 0.25]],
   'bb-row': [['bb-bench', 0.75], ['deadlift', 0.45]], 'db-row': [['bb-row', 0.45], ['bb-bench', 0.33]],
   'lat-pd': [['pullup', 0.8], ['bb-row', 0.85], ['bb-bench', 0.7]], 'pullup': [['bb-row', 1.05, { bw: 1 }]], 'cable-row': [['bb-row', 1], ['bb-bench', 0.7]], 'm-row': [['bb-row', 1], ['bb-bench', 0.75]],
-  'face-pull': [['ohp', 0.35]], 'db-ohp': [['ohp', 0.4]], 'lat-raise': [['ohp', 0.12]], 'cable-lat': [['ohp', 0.1]], 'rear-fly': [['ohp', 0.1]],
-  'front-squat': [['squat', 0.8]], 'leg-press': [['squat', 1.6]], 'hack': [['squat', 1.1]], 'bss': [['squat', 0.22]],
-  'lunge': [['squat', 0.22]], 'goblet': [['squat', 0.3]], 'leg-ext': [['squat', 0.45]],
-  'rdl': [['deadlift', 0.7]], 'db-rdl': [['deadlift', 0.3]], 'leg-curl': [['deadlift', 0.25]], 'seated-curl': [['deadlift', 0.28]],
+  'face-pull': [['ohp', 0.35]], 'db-ohp': [['ohp', 0.8]], 'lat-raise': [['ohp', 0.24]], 'cable-lat': [['ohp', 0.1]], 'rear-fly': [['ohp', 0.2]],
+  'front-squat': [['squat', 0.8]], 'leg-press': [['squat', 1.6]], 'hack': [['squat', 1.1]], 'bss': [['squat', 0.44]],
+  'lunge': [['squat', 0.44]], 'goblet': [['squat', 0.3]], 'leg-ext': [['squat', 0.45]],
+  'rdl': [['deadlift', 0.7]], 'db-rdl': [['deadlift', 0.6]], 'leg-curl': [['deadlift', 0.25]], 'seated-curl': [['deadlift', 0.28]],
   'hip-thrust': [['squat', 1], ['deadlift', 0.8]], 'kb-swing': [['deadlift', 0.2]], 'cable-kick': [['squat', 0.08]],
   'calf-stand': [['squat', 0.7]], 'calf-seat': [['squat', 0.35]],
-  'bb-curl': [['bb-bench', 0.4], ['ohp', 0.6]], 'db-curl': [['bb-bench', 0.17]], 'hammer': [['bb-bench', 0.19]], 'cable-curl': [['bb-bench', 0.35]],
+  'bb-curl': [['bb-bench', 0.4], ['ohp', 0.6]], 'db-curl': [['bb-bench', 0.34]], 'hammer': [['bb-bench', 0.38]], 'cable-curl': [['bb-bench', 0.35]],
   'clean': [['deadlift', 0.55]], 'thruster': [['ohp', 0.9], ['squat', 0.5]],
   'pushup': [['bb-bench', 1, { bw: 0.65 }]], 'dip': [['bb-bench', 1.05, { bw: 1 }]], 'pike-pu': [['ohp', 1, { bw: 0.7 }]],
   'bench-dip': [['bb-bench', 1, { bw: 0.5 }]],
-  'chinup': [['pullup', 1.1, { reps: true }]], 'inv-row': [['pullup', 1.8, { reps: true }]]
+  'chinup': [['pullup', 1.1, { reps: true }]], 'inv-row': [['pullup', 1.8, { reps: true }]],
+  /* Olympic lifts, from the power clean (or the deadlift when there is no clean). */
+  'sq-clean': [['clean', 1.15], ['deadlift', 0.63]], 'hang-clean': [['clean', 1], ['deadlift', 0.55]], 'hang-pclean': [['clean', 0.9], ['deadlift', 0.5]],
+  'clean-jerk': [['clean', 1.1], ['deadlift', 0.6]], 'snatch': [['clean', 0.85], ['deadlift', 0.47]], 'power-snatch': [['clean', 0.75], ['deadlift', 0.41]],
+  'hang-snatch': [['clean', 0.8], ['deadlift', 0.44]], 'hang-psnatch': [['clean', 0.7], ['deadlift', 0.39]],
+  'clean-pull': [['clean', 1.3], ['deadlift', 0.72]], 'snatch-pull': [['clean', 1.05], ['deadlift', 0.58]],
+  'push-press': [['ohp', 1.3]], 'push-jerk': [['ohp', 1.4]], 'split-jerk': [['ohp', 1.5]],
+  'db-snatch': [['clean', 0.4], ['ohp', 0.5]], 'db-clean': [['clean', 0.65], ['deadlift', 0.36]], 'db-thruster': [['ohp', 0.75], ['squat', 0.4]], 'db-push-press': [['ohp', 1.0]],
+  /* Pull-up variations, in reps relative to your pull-ups. */
+  'c2b': [['pullup', 0.8, { reps: true }]], 'neutral-pu': [['pullup', 1.05, { reps: true }]], 'wide-pu': [['pullup', 0.85, { reps: true }]],
+  'kip-pu': [['pullup', 1.5, { reps: true }]], 'butterfly-pu': [['pullup', 1.6, { reps: true }]], 'l-pu': [['pullup', 0.6, { reps: true }]],
+  'archer-pu': [['pullup', 0.35, { reps: true }]], 'muscle-up': [['pullup', 0.25, { reps: true }]], 'ring-mu': [['pullup', 0.2, { reps: true }]], 'ring-row': [['pullup', 1.8, { reps: true }]],
+  /* Barbell and dumbbell versions. */
+  'bb-decline': [['bb-bench', 1.05]], 'db-decline': [['bb-bench', 0.8]], 'bb-floor': [['bb-bench', 0.9]], 'db-floor': [['bb-bench', 0.7]],
+  'db-pullover': [['bb-bench', 0.3]], 'db-row2': [['bb-row', 0.8]], 'pendlay': [['bb-row', 0.95], ['deadlift', 0.43]],
+  'bb-shrug': [['deadlift', 0.8]], 'db-shrug': [['deadlift', 0.7]], 'bb-upright': [['ohp', 0.6]], 'db-upright': [['ohp', 0.5]],
+  'bb-front-raise': [['ohp', 0.3]], 'db-front-raise': [['ohp', 0.24]], 'arnold': [['ohp', 0.72]],
+  'db-squat': [['squat', 0.45]], 'db-front-squat': [['squat', 0.4]], 'bb-bss': [['squat', 0.5]], 'bb-lunge': [['squat', 0.5]],
+  'bb-rev-lunge': [['squat', 0.5]], 'db-rev-lunge': [['squat', 0.44]], 'bb-step': [['squat', 0.45]], 'db-step': [['squat', 0.4]],
+  'db-deadlift': [['deadlift', 0.5]], 'sumo-dl': [['deadlift', 1]], 'good-morning': [['deadlift', 0.45], ['squat', 0.5]],
+  'db-sl-rdl': [['deadlift', 0.2]], 'db-hip-thrust': [['squat', 0.4], ['deadlift', 0.3]],
+  'bb-preacher': [['bb-bench', 0.33]], 'db-preacher': [['bb-bench', 0.28]], 'ez-curl': [['bb-bench', 0.42], ['ohp', 0.62]],
+  'db-skull': [['bb-bench', 0.24]], 'db-oh-ext': [['bb-bench', 0.2]], 'db-kickback': [['bb-bench', 0.12]], 'db-cgbp': [['bb-bench', 0.6]],
+  'bb-calf': [['squat', 0.6]], 'db-calf': [['squat', 0.25]]
 };
 
 /*

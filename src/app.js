@@ -134,6 +134,29 @@ function setSync(s) {
   if (was !== s && (s === 'local' || was === 'local') && booted && !typing && /^(home|profile)$/.test(view())) keep(render);
 }
 /* Shown when the page can't reach the account (signed out, or a browser without Claude sign-in). */
+/* Dumbbell weights used to be planned per dumbbell; they are now the total of both. Ask once how past logs were entered. */
+const DB_TOTAL_FROM = '2026-12-22';  /* logs dated after this were entered as totals */
+function dbLogged() {
+  let n = 0;
+  for (const s of Object.values(S.sessions)) if (s.date <= DB_TOTAL_FROM) for (const e of s.entries || []) if (dbPair(exById(e.exId)) && e.sets.some(x => x.w > 0)) n++;
+  for (const c of Object.values(S.custom)) if (c.base && c.base.w > 0 && c.base.date <= DB_TOTAL_FROM && dbPair(exById(c.id))) n++;
+  return n;
+}
+function dbBanner() {
+  if ((S.meta && S.meta.dbUnit) || !dbLogged()) return '';
+  return `<section class="band warn"><h3>Dumbbell weights are now the total of both dumbbells</h3>
+    <p>So two 20 kg dumbbells is 40 kg. You have dumbbell exercises logged from before. How did you enter them?</p>
+    <div class="row"><button data-act="db-per">Weight of one dumbbell: double them</button><button class="ghost" data-act="db-total">Already the total: keep them</button></div></section>`;
+}
+function dbConvert() {
+  const dbl = sets => sets.map(x => ({ ...x, w: x.w > 0 ? +(x.w * 2).toFixed(2) : x.w }));
+  for (const s of Object.values(S.sessions)) {
+    if (s.date > DB_TOTAL_FROM || !(s.entries || []).some(e => dbPair(exById(e.exId)))) continue;
+    put('s_' + s.id, { ...s, entries: s.entries.map(e => dbPair(exById(e.exId)) ? { ...e, sets: dbl(e.sets) } : e) });
+  }
+  for (const c of Object.values(S.custom)) if (c.base && c.base.w > 0 && c.base.date <= DB_TOTAL_FROM && dbPair(exById(c.id))) put('x_' + c.id, { ...c, base: { ...c.base, w: c.base.w * 2, e1: c.base.e1 * 2 } });
+  if (S.draft) { S.draft.entries.forEach(e => { if (dbPair(exById(e.exId))) { e.sets = e.sets.map(x => ({ ...x, w: +x.w > 0 ? +(+x.w * 2).toFixed(2) : x.w })); if (e.sug && e.sug.weight > 0) e.sug.weight *= 2; } }); put('draft', S.draft); }
+}
 function storageBanner() {
   if (syncMode !== 'local') return '';
   if (HOSTED) return `<section class="band warn"><h3>Sign in to keep your data safe</h3>
@@ -525,7 +548,7 @@ function v_home() {
     <p class="sub">${wk} of ${p.freq || 3} planned sessions in the last 7 days${d.weeks ? ` · week ${d.weeks + 1} of this block` : ''}</p>
     ${cta}
   </header>
-  ${storageBanner()}
+  ${storageBanner()}${dbBanner()}
   ${banner}
   ${S.draft && S.draft.stage === 'log' ? '' : nextHtml()}
   ${bodyMapHtml()}
@@ -660,7 +683,7 @@ function buildPlan() {
 }
 /* ACSM 2026: strength gains are larger when a lift is trained at the start of the session.
    Power and Olympic-style lifts go first (they need you fresh), then your benchmark lifts, other compounds, isolation last. */
-const POWER_LIFTS = ['clean', 'thruster', 'kb-swing', 'burpee'];
+const POWER_LIFTS = ['clean', 'thruster', 'kb-swing', 'burpee', 'sq-clean', 'hang-clean', 'hang-pclean', 'clean-jerk', 'snatch', 'power-snatch', 'hang-snatch', 'hang-psnatch', 'clean-pull', 'snatch-pull', 'push-press', 'push-jerk', 'split-jerk', 'db-snatch', 'db-clean', 'db-thruster', 'db-push-press'];
 function orderIds(ids, p) {
   const bench = benchIds(p);
   const rank = id => {
@@ -696,7 +719,9 @@ function addedEntry(id) {
 function pastEntry(id) {
   const last = histFor(Object.values(S.sessions), id)[0];
   const lw = last && last.sets && last.sets.length ? last.sets[0].w : '';
-  return { exId: id, sug: null, zone: null, effort: 0, note: '', sets: Array.from({ length: 3 }, () => ({ w: lw === 0 ? '' : lw, r: '', done: false })) };
+  /* Bodyweight: 0 added kg unless you added weight last time, so you only type the reps. */
+  const w = (exById(id) || {}).equip === 'bodyweight' ? (+lw || 0) : lw === 0 ? '' : lw;
+  return { exId: id, sug: null, zone: null, effort: 0, note: '', sets: Array.from({ length: 3 }, () => ({ w, r: '', done: false })) };
 }
 function startPast() {
   if (S.draft) { toast('Finish or discard the session you have open first.'); go('train'); return; }
@@ -711,7 +736,8 @@ function logView() {
     const ex = exById(en.exId) || { name: 'Deleted exercise', equip: '' };
     const g = en.sug;
     const bw = ex.equip === 'bodyweight';
-    const wTxt = g ? (g.weight == null ? 'pick a weight' : bw ? (g.weight > 0 ? `+${f1(g.weight)} kg` : 'bodyweight') : `${f1(g.weight)} kg`) : '';
+    const pair = dbPair(ex);
+    const wTxt = g ? (g.weight == null ? 'pick a weight' : bw ? (g.weight > 0 ? `+${f1(g.weight)} kg` : 'bodyweight') : pair ? `${f1(g.weight)} kg total (${f1(g.weight / 2)} each)` : `${f1(g.weight)} kg`) : '';
     return `<article class="card" id="c${i}">
       <header><h3>${esc(ex.name)}</h3><button class="icon" data-act="rm" data-i="${i}" aria-label="Remove exercise">✕</button></header>
       ${g ? `${g.zoneLabel ? `<span class="tag">${esc(g.zoneLabel)} day</span>` : ''}<p class="plan"><strong>${g.sets} × ${g.reps}</strong> reps · <strong>${esc(wTxt)}</strong><span>effort ${esc(g.target)} · rest ${esc(g.rest)}</span></p>
@@ -719,12 +745,13 @@ function logView() {
       ${g && (g.flags.includes('new') || g.flags.includes('base')) ? `<details class="est"${g.flags.includes('new') ? ' open' : ''}><summary>${g.flags.includes('new') ? 'Enter your max or a recent best set' : ((exById(en.exId) || {}).base ? 'Change your starting estimate' : 'Use your own number instead')}</summary>
         <p class="muted">${bw ? 'The most clean reps you can do in one set. Add the extra kg if you used a vest, belt or dumbbell.' : 'Your 1-rep max (reps = 1), or a recent hard set like 80 kg × 5. A guess is fine.'}</p>
         ${estInputs(ex, 'e' + i)}<div class="row"><button class="sm" data-act="est" data-i="${i}">Update plan</button></div></details>` : ''}
-      <table class="sets"><thead><tr><th>Set</th><th>${bw ? 'Added kg' : 'kg'}</th><th>Reps</th><th></th></tr></thead><tbody>
+      <table class="sets"><thead><tr><th>Set</th><th>${bw ? 'Added kg' : pair ? 'kg, both' : ex.equip === 'dumbbell' ? 'kg, 1 dumbbell' : 'kg'}</th><th>Reps</th><th></th></tr></thead><tbody>
       ${en.sets.map((s, j) => `<tr class="${s.done ? 'done' : ''}"><td>${j + 1}</td>
         <td><input inputmode="decimal" id="w${i}_${j}" data-i="${i}" data-j="${j}" data-f="w" value="${esc(s.w)}" placeholder="${g && g.weight != null ? esc(g.weight) : '0'}" aria-label="Weight set ${j + 1}"></td>
         <td><input inputmode="numeric" id="r${i}_${j}" data-i="${i}" data-j="${j}" data-f="r" value="${esc(s.r)}" placeholder="${g ? esc(g.reps) : ''}" aria-label="Reps set ${j + 1}"></td>
         <td><button class="tick" data-act="tick" data-i="${i}" data-j="${j}" aria-label="Set done">✓</button></td></tr>`).join('')}
       </tbody></table>
+      ${pair ? '<p class="muted small">Dumbbell weights are the total of both dumbbells: two 20 kg dumbbells is 40.</p>' : ''}
       <div class="row"><button class="ghost sm" data-act="addset" data-i="${i}">Add set</button>${en.sets.length > 1 ? `<button class="ghost sm" data-act="delset" data-i="${i}">Remove set</button>` : ''}</div>
       <p class="lbl">How hard was this exercise overall?</p>
       ${effortRow(i, en.effort)}
@@ -912,7 +939,7 @@ function v_library() {
     <label>Equipment <select id="lx-equip">${EQUIP.map(m => `<option${m === x.equip ? ' selected' : ''}>${m}</option>`).join('')}</select></label></div>
     <label class="check"><input type="checkbox" id="lx-comp"${x.comp ? ' checked' : ''}> Compound (works several joints, like squats or rows)</label>
     <label>Smallest weight jump, kg <input id="lx-inc" inputmode="decimal" value="${esc(x.inc || '')}" placeholder="default ${incFor({ ...x, inc: 0 }, p)}"></label>
-    <p class="muted">For dumbbells this is the jump per dumbbell. For bodyweight it is the jump when you add weight.</p>
+    <p class="muted">For dumbbells this is the jump in total, for both dumbbells together. For bodyweight it is the jump when you add weight.</p>
     <p class="lbl">Starting estimate (optional)</p>${estInputs(x, 'lx-e')}
     ${x.builtin ? '' : `<div class="grid2"><label>Or estimate from <select id="lx-from"><option value="">No benchmark</option>${BENCHMARKS.map(b => `<option value="${b}"${x.from === b ? ' selected' : ''}>${esc(exById(b)?.name)}</option>`).join('')}</select></label>
     <label>% of that lift's max <input id="lx-pct" inputmode="decimal" value="${esc(x.fromPct || '')}" placeholder="e.g. 40"></label></div>`}
@@ -1090,6 +1117,8 @@ document.addEventListener('click', e => {
     }
     case 'finish': finishSession(); break;
     case 'past': startPast(); break;
+    case 'db-per': if (twoTap(b, 'dbper', 'Tap again: doubles every logged dumbbell weight')) { dbConvert(); put('meta', { ...S.meta, dbUnit: 'doubled' }); keep(render); toast('Done. Past dumbbell weights are now totals of both dumbbells.'); } break;
+    case 'db-total': put('meta', { ...S.meta, dbUnit: 'total' }); keep(render); break;
     case 'discard': if (twoTap(b, 'discard', 'Tap again to discard')) { put('draft', null); go('home'); } break;
     case 'edit': {
       const s = S.sessions[b.dataset.id];
