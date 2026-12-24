@@ -1109,7 +1109,8 @@ function ceilingFor(id, profile, isReps) {
   }
   if (isReps) return id === 'pullup' ? pick(c) : null;
   const bw = +profile.bw || 0;
-  return bw ? pick(c) * ratio * bw : null;
+  /* The pull-up level is in reps: turn it into the total load (body weight + added kg). */
+  return !bw ? null : c === CEIL.pullup ? bw * (1 + pick(c) / 30) * ratio : pick(c) * ratio * bw;
 }
 function forecastFactors(profile) {
   const years = profile.years != null && profile.years !== '' ? +profile.years : EXP_YEARS[profile.exp] ?? 2;
