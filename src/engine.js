@@ -90,19 +90,30 @@ function e1rm(w, r, effort) {
   return reps <= 1 ? w : w * (1 + reps / 30);
 }
 /*
- * Real max: once a single rep has been recorded for an exercise, its max is the heaviest weight recorded (any reps),
- * whatever the effort rating. Null while there is no single, then the max is estimated.
- * A number typed in under Benchmark lifts counts like a logged set. Bodyweight lifts: added kg.
- * since: only look at this date and later (for planning).
+ * The max of an exercise once a single rep has been recorded, decided at the heaviest weight recorded:
+ * only singles there -> real max, that weight, whatever the effort rating;
+ * any set of 2+ reps there -> estimated from that weight, until a heavier single is recorded.
+ * Null while no single is recorded at all (the max is then estimated from the sessions).
+ * A number typed in under Benchmark lifts counts like a logged set.
+ * body: body weight for bodyweight lifts, where w and v are added kg. Returns {real, v, w, r, date, typed}.
  */
 const MAX_DAYS = 56;
-function actualMax(hist, base, since) {
+function maxState(hist, base, body) {
   const typed = base && base.auto ? base.typed : base;
-  const all = (hist || []).flatMap(h => (h.sets || []).map(x => ({ w: +x.w || 0, r: +x.r || 0, date: h.date })));
-  if (typed && typed.w > 0) all.push({ w: +typed.w, r: +typed.r, date: typed.date, typed: true });
-  const ok = all.filter(x => x.w > 0 && x.r > 0 && (!since || x.date >= since));
+  const all = (hist || []).flatMap(h => (h.sets || []).map(x => ({ w: +x.w || 0, r: +x.r || 0, date: h.date, rir: EFFORT[h.effort || 3].rir })));
+  if (typed && typed.w > 0) all.push({ w: +typed.w, r: +typed.r, date: typed.date, rir: 0, typed: true });
+  const ok = all.filter(x => x.w > 0 && x.r > 0);
   if (!ok.some(x => x.r === 1)) return null;
-  return ok.reduce((a, x) => x.w > a.w || (x.w === a.w && x.date < a.date) ? x : a);
+  const w = Math.max(...ok.map(x => x.w)), top = ok.filter(x => x.w === w), multi = top.filter(x => x.r > 1);
+  if (!multi.length) return { ...top.reduce((a, x) => x.date > a.date ? x : a), real: true, v: w };
+  const est = x => ((body || 0) + w) * (1 + (x.r + x.rir) / 30) - (body || 0);
+  const x = multi.reduce((a, y) => est(y) > est(a) ? y : a);
+  return { ...x, real: false, v: est(x) };
+}
+/* For planning: the real max in kg if it was lifted in the last 8 weeks, otherwise 0 (plan from the recent estimate). */
+function planMax(hist, base, today) {
+  const m = maxState(hist, base);
+  return m && m.real && daysBetween(m.date, today) <= MAX_DAYS ? m.w : 0;
 }
 /* Heaviest weight lifted up to each session, oldest first, as [{date, v}]. */
 function maxSoFar(hist) {
@@ -119,7 +130,7 @@ function roundW(w, inc, dir) {
   return Math.max(0, +(r * inc).toFixed(2));
 }
 
-/* Summarise one logged exercise entry. e1: max, where a single counts as lifted. score: effort-adjusted, only for comparing sessions. */
+/* Summarise one logged exercise entry. e1: max, where a single counts as lifted and never lowers the estimate of longer sets at that weight. score: effort-adjusted, only for comparing sessions. */
 function summarize(entry) {
   const sets = (entry.sets || []).filter(s => s.r > 0);
   if (!sets.length) return null;
@@ -127,8 +138,9 @@ function summarize(entry) {
   const topSets = sets.filter(s => (+s.w || 0) === top);
   const minR = Math.min(...topSets.map(s => s.r));
   const maxR = Math.max(...sets.map(s => s.r));
+  const multi = topSets.map(s => s.r).filter(r => r > 1);
   const effort = entry.effort || 3;
-  return { top, minR, maxR, n: sets.length, effort, e1: minR === 1 ? top : e1rm(top, minR, effort), score: e1rm(top, minR, effort), reps: sets.reduce((a, s) => a + s.r, 0) };
+  return { top, minR, maxR, n: sets.length, effort, e1: multi.length ? e1rm(top, Math.min(...multi), effort) : top, score: e1rm(top, minR, effort), reps: sets.reduce((a, s) => a + s.r, 0) };
 }
 
 function targetRir(mode) { const [lo, hi] = MODES[mode].effort; return EFFORT[Math.round((lo + hi) / 2)].rir; }
@@ -259,11 +271,11 @@ function suggest(ex, hist, profile, opts) {
   } else if (!inZone) {
     /* Different rep zone last time (new mode): convert through estimated 1RM. */
     reps = Math.round((R[0] + R[1]) / 2);
-    const am = actualMax(allValid, ex.base, addDays(opts.today, -MAX_DAYS));
+    const am = planMax(allValid, ex.base, opts.today);
     const body = bw ? +profile.bw || 0 : 0;  /* weighted bodyweight lifts: the body is part of the load */
-    const real = am && (!bw || body), mx = real ? am.w : last.e1;
+    const real = am && (!bw || body), mx = real ? am : last.e1;
     w = roundW(real ? loadFor(body + mx, reps, rir) - body : loadFor(mx, reps, rir), inc, 'down');
-    why.push(`Your rep range changed, so the weight is converted from your ${real || last.minR === 1 ? '' : 'estimated '}max of ${bw ? '+' : ''}${fmt1(mx)} kg.`);
+    why.push(`Your rep range changed, so the weight is converted from your ${real ? '' : 'estimated '}max of ${bw ? '+' : ''}${fmt1(mx)} kg.`);
     flags.push('convert');
   } else if (last.effort >= 5 && last.minR < R[0]) {
     w = roundW(last.top - Math.max(inc, last.top * 0.05), inc, 'down');
@@ -423,7 +435,7 @@ function applyPower(out, valid, ex, opts, M, inc, kind, profile) {
   const today = opts.today;
   const refs = valid.filter(h => daysBetween(h.date, today) <= 56).map(h => h.s.e1);
   refs.push(ex.base?.e1 || 0, opts.derived?.e1 || 0);
-  const am = actualMax(valid, ex.base, addDays(today, -MAX_DAYS))?.w || 0;
+  const am = planMax(valid, ex.base, today);
   const seen = am || Math.max(...refs);
   if (!(seen > 0)) return;
   const { e1, raised } = raiseMax(seen, valid, inc, today, 0);
@@ -472,7 +484,7 @@ function applyPowerBw(out, valid, ex, opts, inc, profile) {
   if (!(maxR > 0)) return;
   let raised = false;
   /* Heavy days work from the real max once a weighted single is recorded; fast days count reps, so they keep the rep estimate. */
-  const added = BW && out.zoneLabel === 'Heavy' ? actualMax(valid, ex.base, addDays(today, -MAX_DAYS))?.w || 0 : 0;
+  const added = BW && out.zoneLabel === 'Heavy' ? planMax(valid, ex.base, today) : 0;
   const am = added ? BW + added : 0;
   if (BW) { const r = raiseMax(am || BW * (1 + maxR / 30), valid, inc, today, BW); maxR = 30 * (r.e1 / BW - 1); raised = r.raised; }
   const effs = valid.slice(0, 2).map(h => h.s.effort);
@@ -989,7 +1001,7 @@ function splitFrequency(days, freq) {
   return { per: f, low, missing };
 }
 
-if (typeof module !== 'undefined') module.exports = { actualMax, maxSoFar, HK_SPORT, HK_SKIP, SPORTS, parseHealth, healthFilter, healthKey, HK_FILTER, activitySessions, actEx, effortFromKcal, muscleStatus, MAP_MUSCLES, isJump, jumpPlan, exMuscles, muscleReady, nextSession, SPLITS, splitDays, dayOf, nextDay, muscleLast, recoveryWarnings, splitFrequency, MUSCLE_DEFAULT, MODES, EFFORT, EXP, suggest, deloadStatus, weeklySets, histFor, summarize, e1rm, roundW, daysBetween, addDays, fmtD, incFor };
+if (typeof module !== 'undefined') module.exports = { maxState, planMax, maxSoFar, HK_SPORT, HK_SKIP, SPORTS, parseHealth, healthFilter, healthKey, HK_FILTER, activitySessions, actEx, effortFromKcal, muscleStatus, MAP_MUSCLES, isJump, jumpPlan, exMuscles, muscleReady, nextSession, SPLITS, splitDays, dayOf, nextDay, muscleLast, recoveryWarnings, splitFrequency, MUSCLE_DEFAULT, MODES, EFFORT, EXP, suggest, deloadStatus, weeklySets, histFor, summarize, e1rm, roundW, daysBetween, addDays, fmtD, incFor };
 
 /*
  * Benchmark lifts and how other exercises relate to them.
