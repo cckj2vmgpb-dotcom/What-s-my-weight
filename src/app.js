@@ -111,7 +111,9 @@ function fromDocs(docs) {
         }
         saveLocal();
         setSync('cloud');
+        const up = benchTxt(syncBench());
         render();
+        if (up) toast(up.trim());
         pullHealth();
         if (HOSTED) loadHkToken();
         return;
@@ -154,7 +156,10 @@ function dbConvert() {
     if (s.date > DB_TOTAL_FROM || !(s.entries || []).some(e => dbPair(exById(e.exId)))) continue;
     put('s_' + s.id, { ...s, entries: s.entries.map(e => dbPair(exById(e.exId)) ? { ...e, sets: dbl(e.sets) } : e) });
   }
-  for (const c of Object.values(S.custom)) if (c.base && c.base.w > 0 && c.base.date <= DB_TOTAL_FROM && dbPair(exById(c.id))) put('x_' + c.id, { ...c, base: { ...c.base, w: c.base.w * 2, e1: c.base.e1 * 2 } });
+  for (const c of Object.values(S.custom)) {
+    const b = typedBase(c.base);
+    if (b && b.w > 0 && b.date <= DB_TOTAL_FROM && dbPair(exById(c.id))) put('x_' + c.id, { ...c, base: { ...b, w: b.w * 2, e1: b.e1 * 2 } });
+  }
   if (S.draft) { S.draft.entries.forEach(e => { if (dbPair(exById(e.exId))) { e.sets = e.sets.map(x => ({ ...x, w: +x.w > 0 ? +(+x.w * 2).toFixed(2) : x.w })); if (e.sug && e.sug.weight > 0) e.sug.weight *= 2; } }); put('draft', S.draft); }
 }
 function storageBanner() {
@@ -316,26 +321,74 @@ function allEx(includeHidden) {
   for (const k in S.custom) if (!LIB.some(b => b.id === k)) out.push(S.custom[k]);
   return out.filter(x => x && (includeHidden || !x.hidden)).sort((a, b) => a.name.localeCompare(b.name));
 }
-function setBase(id, w, rr) {
-  const ex = exById(id); if (!ex) return false;
-  w = parseFloat(String(w ?? '').replace(',', '.')); rr = parseInt(rr, 10);
-  let base;
+function makeBase(ex, w, rr, date) {
   if (ex.equip === 'bodyweight') {
-    if (!(rr > 0)) return false;
+    if (!(rr > 0)) return null;
     const add = w > 0 ? w : 0, bwkg = +P().bw || 0;
     /* With added weight, store the equivalent bodyweight-only max reps (same estimated max of body + added load). */
     const eq = add && bwkg ? Math.max(rr, Math.round((bwkg + add) / bwkg * (30 + rr) - 30)) : rr;
-    base = { maxReps: eq, date: today(), ...(add ? { w: add, r: rr } : {}) };
+    return { maxReps: eq, date, ...(add ? { w: add, r: rr } : {}) };
   }
-  else { if (!(w > 0) || !(rr > 0) || rr > 20) return false; base = { w, r: rr, e1: rr === 1 ? w : w * (1 + rr / 30), date: today() }; }
-  put('x_' + id, { ...(S.custom[id] || { id }), base });
+  if (!(w > 0) || !(rr > 0)) return null;
+  return { w, r: rr, e1: rr === 1 ? w : w * (1 + rr / 30), date };
+}
+function setBase(id, w, rr) {
+  const ex = exById(id); if (!ex) return false;
+  w = parseFloat(String(w ?? '').replace(',', '.')); rr = parseInt(rr, 10);
+  if (ex.equip !== 'bodyweight' && rr > 20) return false;
+  const base = makeBase(ex, w, rr, today());
+  if (!base) return false;
+  put('x_' + id, { ...(S.custom[id] || { id }), base: { ...base, at: Date.now() } });
   return true;
 }
+/* The number you typed in yourself; a benchmark raised by a log keeps it in `typed`. */
+const typedBase = b => b && b.auto ? b.typed || null : b || null;
+/*
+ * Raise benchmark lifts from logged sets: a heavier weight replaces the benchmark, the same weight with more reps
+ * raises its reps. Always worked out from the typed number plus the sessions saved after it, so correcting or deleting
+ * a session also corrects the benchmark, and a number you lower by hand stays until you log something better.
+ * Returns the raised benchmarks as text.
+ */
+function syncBench() {
+  const up = [];
+  const dbOpen = !(S.meta && S.meta.dbUnit) && dbLogged() > 0;
+  for (const id of benchIds(P())) {
+    const ex = exById(id), old = ex.base, bw = ex.equip === 'bodyweight';
+    if (dbOpen && dbPair(ex)) continue;  /* per dumbbell or total? Not comparable until the question on Today is answered. */
+    const typed = typedBase(old);
+    const since = typed ? typed.at || parseD(typed.date).getTime() : 0;
+    const start = typed ? { w: +typed.w || 0, r: bw && !typed.w ? typed.maxReps : typed.r } : { w: 0, r: 0 };
+    let best = start;
+    for (const s of Object.values(S.sessions)) {
+      if ((s.savedAt || parseD(s.date).getTime()) <= since) continue;
+      for (const e of s.entries || []) if (e.exId === id) for (const x of e.sets) {
+        const w = +x.w || 0;
+        if (x.r > 0 && (bw || w > 0) && (w > best.w || (w === best.w && x.r > best.r))) best = { w, r: x.r, date: s.date };
+      }
+    }
+    let base = typed;
+    if (best !== start) {
+      base = { ...makeBase(ex, best.w, best.r, typed && typed.date > best.date ? typed.date : best.date), auto: true, typed, log: best.date };
+      /* A heavier set with fewer reps can work out to a lower estimated max; beating your benchmark never lowers it. */
+      if (typed && typed.e1 > base.e1) base.e1 = typed.e1;
+      if (typed && typed.maxReps > base.maxReps) base.maxReps = typed.maxReps;
+    }
+    const key = b => b ? [!!b.auto, b.w || 0, b.r || 0, b.e1 || 0, b.maxReps || 0, b.date, b.log || ''].join() : '';
+    if (key(base) === key(old)) continue;
+    const ow = old ? +old.w || 0 : 0, or = old ? (bw && !old.w ? old.maxReps : old.r) : 0;
+    const { base: _, ...rest } = S.custom[id] || { id };
+    put('x_' + id, base ? { ...rest, base } : rest);
+    if (best.w > ow || (best.w === ow && best.r > or)) up.push(`${ex.name} ${fmtSet(best.w, best.r, bw)}`);
+  }
+  return up;
+}
+const benchTxt = up => up.length ? ` Benchmark updated: ${up.join(', ')}.` : '';
 function estInputs(ex, pre) {
   const b = ex.base || {};
-  return ex.equip === 'bodyweight'
+  const note = b.auto ? `<p class="muted small">Updated from your session on ${esc(niceDate(b.log))}.</p>` : '';
+  return (ex.equip === 'bodyweight'
     ? `<div class="grid2 tight"><label>Added kg <input id="${pre}w" inputmode="decimal" value="${esc(b.w || '')}" placeholder="0 = none"></label><label>Max reps <input id="${pre}r" inputmode="numeric" value="${esc(b.w ? b.r : b.maxReps || '')}" placeholder="e.g. 10"></label></div>`
-    : `<div class="grid2 tight"><label>kg <input id="${pre}w" inputmode="decimal" value="${esc(b.w || '')}" placeholder="e.g. 80"></label><label>Reps <input id="${pre}r" inputmode="numeric" value="${esc(b.r || '')}" placeholder="1 = your max"></label></div>`;
+    : `<div class="grid2 tight"><label>kg <input id="${pre}w" inputmode="decimal" value="${esc(b.w || '')}" placeholder="e.g. 80"></label><label>Reps <input id="${pre}r" inputmode="numeric" value="${esc(b.r || '')}" placeholder="1 = your max"></label></div>`) + note;
 }
 const benchMap = p => ({ ...DEFAULT_BENCH, ...(p.bench || {}) });
 const benchIds = p => [...new Set([...Object.values(benchMap(p)), ...(p.extraBench || [])])].filter(exById);
@@ -504,7 +557,7 @@ function setTxt(s, bw) { return bw ? (s.w > 0 ? `BW+${f1(s.w)}×${s.r}` : `${s.r
 let toastT;
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('on');
-  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 3500);
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), Math.max(3500, msg.length * 60));
 }
 
 /* ---------- router ---------- */
@@ -806,10 +859,11 @@ function finishSession() {
     const best = Math.max(0, ...histFor(prev, e.exId).map(h => summarize(h)?.e1 || 0));
     if (s && s.e1 > 0 && best > 0 && s.e1 > best) prs++;
   }
-  put('s_' + id, { id, date: D.date || today(), readiness: D.readiness || 'ok', deload: !!D.deload, ...(D.zone != null ? { zone: D.zone } : {}), entries, savedAt: Date.now() });
+  put('s_' + id, { id, date: D.date || today(), readiness: D.readiness || 'ok', deload: !!D.deload, ...(D.zone != null ? { zone: D.zone } : {}), entries, savedAt: (S.sessions[id] || {}).savedAt || Date.now() });
   put('draft', null);
+  const up = benchTxt(syncBench());
   go('home');
-  toast(D.editId ? 'Session updated.' : D.past ? `Past session from ${niceDate(D.date)} saved. Your next plans take it into account.` : `Saved.${prs ? ` ${prs} new best${prs > 1 ? 's' : ''}!` : ''} Your next plan is ready whenever you are.`);
+  toast((D.editId ? 'Session updated.' : D.past ? `Past session from ${niceDate(D.date)} saved. Your next plans take it into account.` : `Saved.${prs ? ` ${prs} new best${prs > 1 ? 's' : ''}!` : ''} Your next plan is ready whenever you are.`) + up);
 }
 
 /* ---------- history ---------- */
@@ -995,7 +1049,7 @@ function v_profile() {
     <div id="split-note">${splitNote(splitDays(p), +p.freq || 3)}</div>
     <p class="muted">Split and full-body routines give the same strength and muscle gains when weekly sets are equal (Ramos-Campo et al. 2024, 14 studies), so pick what fits your week. The app uses your split to suggest the next day and its exercises, and warns when a muscle hasn't recovered.</p></section>
   <section><h2>Benchmark lifts</h2>
-  <p class="muted">Pick one lift you know for each of the 5 areas and enter a 1-rep max (reps = 1) or a recent hard set like 80 kg × 5. A guess is fine. Every other exercise gets its starting weight from these, and your forecast follows them. Once you log a benchmark, its newest session is used automatically.</p>
+  <p class="muted">Pick one lift you know for each of the 5 areas and enter a 1-rep max (reps = 1) or a recent hard set like 80 kg × 5. A guess is fine. Every other exercise gets its starting weight from these, and your forecast follows them. When you log a benchmark lift with more weight than you entered here, or the same weight for more reps, it updates by itself. Your plans always use its newest session.</p>
   <div class="ests">${CATS.map(c => { const id = benchMap(p)[c.k]; const ex = exById(id); return `<fieldset><legend>${esc(c.label)}</legend>
     <select id="pb-sel-${c.k}" aria-label="${esc(c.label)} lift">${c.opts.filter(exById).map(o => `<option value="${o}"${o === id ? ' selected' : ''}>${esc(exById(o).name)}</option>`).join('')}</select>
     <div id="pb-in-${c.k}">${ex ? estInputs(ex, 'pb-' + c.k + '-') : ''}</div></fieldset>`; }).join('')}</div>
@@ -1117,8 +1171,8 @@ document.addEventListener('click', e => {
     }
     case 'finish': finishSession(); break;
     case 'past': startPast(); break;
-    case 'db-per': if (twoTap(b, 'dbper', 'Tap again: doubles every logged dumbbell weight')) { dbConvert(); put('meta', { ...S.meta, dbUnit: 'doubled' }); keep(render); toast('Done. Past dumbbell weights are now totals of both dumbbells.'); } break;
-    case 'db-total': put('meta', { ...S.meta, dbUnit: 'total' }); keep(render); break;
+    case 'db-per': if (twoTap(b, 'dbper', 'Tap again: doubles every logged dumbbell weight')) { dbConvert(); put('meta', { ...S.meta, dbUnit: 'doubled' }); const up = benchTxt(syncBench()); keep(render); toast('Done. Past dumbbell weights are now totals of both dumbbells.' + up); } break;
+    case 'db-total': { put('meta', { ...S.meta, dbUnit: 'total' }); const up = benchTxt(syncBench()); keep(render); if (up) toast(up.trim()); break; }
     case 'discard': if (twoTap(b, 'discard', 'Tap again to discard')) { put('draft', null); go('home'); } break;
     case 'edit': {
       const s = S.sessions[b.dataset.id];
@@ -1126,7 +1180,7 @@ document.addEventListener('click', e => {
       put('draft', { stage: 'log', editId: s.id, date: s.date, readiness: s.readiness, deload: s.deload, ...(s.zone != null ? { zone: s.zone } : {}), entries: s.entries.map(e => ({ exId: e.exId, sug: null, zone: e.zone ?? null, effort: e.effort, note: e.note || '', sets: e.sets.map(x => ({ ...x, done: true })) })) });
       go('train'); break;
     }
-    case 'del': if (twoTap(b, 'del' + b.dataset.id, 'Tap again to delete')) { put('s_' + b.dataset.id, null); render(); toast('Session deleted.'); } break;
+    case 'del': if (twoTap(b, 'del' + b.dataset.id, 'Tap again to delete')) { put('s_' + b.dataset.id, null); syncBench(); render(); toast('Session deleted.'); } break;
     case 'lx-new': libEdit = 'new'; render(); scrollTo(0, 0); break;
     case 'lx-edit': libEdit = b.dataset.id; render(); scrollTo(0, 0); break;
     case 'lx-cancel': libEdit = null; render(); break;
@@ -1159,7 +1213,7 @@ document.addEventListener('click', e => {
       const years = yrs >= 0 ? yrs : 2;
       const age = parseInt($('#pf-age').value, 10);
       put('profile', { ...(S.profile || {}), mode: m ? m.value : 'hypertrophy', exp: years < 1 ? 'beginner' : years < 3 ? 'intermediate' : 'advanced', years, age: age > 0 ? age : null, sex: $('#pf-sex').value, bench, extraBench, undulate: $('#pf-und').checked, split: $('#pf-split').value, days: $('#pf-split').value === 'custom' ? readCustomDays() : (S.profile || {}).days, freq: +$('#pf-freq').value, inc: +$('#pf-inc').value, bw: bw > 0 ? bw : null });
-      toast(was ? 'Saved. New plans use these settings.' : 'All set. Start your first session.');
+      toast((was ? 'Saved. New plans use these settings.' : 'All set. Start your first session.') + benchTxt(syncBench()));
       go('home'); break;
     }
     case 'xb-rm': b.closest('fieldset').remove(); break;
