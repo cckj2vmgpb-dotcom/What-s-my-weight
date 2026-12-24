@@ -89,6 +89,37 @@ function e1rm(w, r, effort) {
   const reps = r + rir;
   return reps <= 1 ? w : w * (1 + reps / 30);
 }
+/*
+ * The max of an exercise once a single rep has been recorded, decided at the heaviest weight recorded:
+ * only singles there -> real max, that weight, whatever the effort rating;
+ * any set of 2+ reps there -> estimated from that weight, until a heavier single is recorded.
+ * Null while no single is recorded at all (the max is then estimated from the sessions).
+ * A number typed in under Benchmark lifts counts like a logged set.
+ * body: body weight for bodyweight lifts, where w and v are added kg. Returns {real, v, w, r, date, typed}.
+ */
+const MAX_DAYS = 56;
+function maxState(hist, base, body) {
+  const typed = base && base.auto ? base.typed : base;
+  const all = (hist || []).flatMap(h => (h.sets || []).map(x => ({ w: +x.w || 0, r: +x.r || 0, date: h.date, rir: EFFORT[h.effort || 3].rir })));
+  if (typed && typed.w > 0) all.push({ w: +typed.w, r: +typed.r, date: typed.date, rir: 0, typed: true });
+  const ok = all.filter(x => x.w > 0 && x.r > 0);
+  if (!ok.some(x => x.r === 1)) return null;
+  const w = Math.max(...ok.map(x => x.w)), top = ok.filter(x => x.w === w), multi = top.filter(x => x.r > 1);
+  if (!multi.length) return { ...top.reduce((a, x) => x.date > a.date ? x : a), real: true, v: w };
+  const est = x => ((body || 0) + w) * (1 + (x.r + x.rir) / 30) - (body || 0);
+  const x = multi.reduce((a, y) => est(y) > est(a) ? y : a);
+  return { ...x, real: false, v: est(x) };
+}
+/* For planning: the real max in kg if it was lifted in the last 8 weeks, otherwise 0 (plan from the recent estimate). */
+function planMax(hist, base, today) {
+  const m = maxState(hist, base);
+  return m && m.real && daysBetween(m.date, today) <= MAX_DAYS ? m.w : 0;
+}
+/* Heaviest weight lifted up to each session, oldest first, as [{date, v}]. */
+function maxSoFar(hist) {
+  let v = 0;
+  return (hist || []).slice().reverse().map(h => ({ date: h.date, v: v = Math.max(v, ...(h.sets || []).filter(x => x.r > 0).map(x => +x.w || 0)) }));
+}
 /* Weight you can lift for `reps` with `rir` in reserve, given an e1RM. */
 function loadFor(e1, reps, rir) { return e1 / (1 + (reps + rir) / 30); }
 
@@ -99,7 +130,7 @@ function roundW(w, inc, dir) {
   return Math.max(0, +(r * inc).toFixed(2));
 }
 
-/* Summarise one logged exercise entry. */
+/* Summarise one logged exercise entry. e1: max, where a single counts as lifted and never lowers the estimate of longer sets at that weight. score: effort-adjusted, only for comparing sessions. */
 function summarize(entry) {
   const sets = (entry.sets || []).filter(s => s.r > 0);
   if (!sets.length) return null;
@@ -107,8 +138,9 @@ function summarize(entry) {
   const topSets = sets.filter(s => (+s.w || 0) === top);
   const minR = Math.min(...topSets.map(s => s.r));
   const maxR = Math.max(...sets.map(s => s.r));
+  const multi = topSets.map(s => s.r).filter(r => r > 1);
   const effort = entry.effort || 3;
-  return { top, minR, maxR, n: sets.length, effort, e1: e1rm(top, minR, effort), reps: sets.reduce((a, s) => a + s.r, 0) };
+  return { top, minR, maxR, n: sets.length, effort, e1: multi.length ? e1rm(top, Math.min(...multi), effort) : top, score: e1rm(top, minR, effort), reps: sets.reduce((a, s) => a + s.r, 0) };
 }
 
 function targetRir(mode) { const [lo, hi] = MODES[mode].effort; return EFFORT[Math.round((lo + hi) / 2)].rir; }
@@ -176,7 +208,7 @@ function suggest(ex, hist, profile, opts) {
       out.reps = Math.round((R[0] + R[1]) / 2);
       out.weight = roundW(loadFor(base.e1 * (base.derived ? 0.9 : 0.95), out.reps, rir), inc, 'down');
       if (base.derived) why.push(`Estimated from your ${base.src}: this exercise is typically about ${Math.round(base.ratio * 100)}% of ${base.via ? `a ${base.via}, which your ${base.src} also predicts` : 'it'}${ex.equip === 'dumbbell' ? (ex.one ? ' (one dumbbell)' : ' (both dumbbells together)') : ''}, so roughly ${fmt1(base.e1)} kg max here. Starting about 10% lighter because these ratios vary from person to person.`);
-      else why.push(`Based on your estimated max of ${fmt1(base.e1)} kg${base.r > 1 ? ` (from ${fmt1(base.w)} kg × ${base.r})` : ''}. The first session starts about 5% conservative.`);
+      else why.push(`Based on your ${base.r === 1 ? '' : 'estimated '}max of ${fmt1(base.e1)} kg${base.r > 1 ? ` (from ${fmt1(base.w)} kg × ${base.r})` : ''}. The first session starts about 5% conservative.`);
     }
     why.push(valid.length ? 'You entered this estimate after your last log, so it replaces your history for today.' : 'After you log this, your real sessions take over the planning.');
     flags.push('base');
@@ -239,8 +271,11 @@ function suggest(ex, hist, profile, opts) {
   } else if (!inZone) {
     /* Different rep zone last time (new mode): convert through estimated 1RM. */
     reps = Math.round((R[0] + R[1]) / 2);
-    w = roundW(loadFor(last.e1, reps, rir), inc, 'down');
-    why.push(`Your rep range changed, so the weight is converted from your estimated max of ${fmt1(last.e1)} kg.`);
+    const am = planMax(allValid, ex.base, opts.today);
+    const body = bw ? +profile.bw || 0 : 0;  /* weighted bodyweight lifts: the body is part of the load */
+    const real = am && (!bw || body), mx = real ? am : last.e1;
+    w = roundW(real ? loadFor(body + mx, reps, rir) - body : loadFor(mx, reps, rir), inc, 'down');
+    why.push(`Your rep range changed, so the weight is converted from your ${real ? '' : 'estimated '}max of ${bw ? '+' : ''}${fmt1(mx)} kg.`);
     flags.push('convert');
   } else if (last.effort >= 5 && last.minR < R[0]) {
     w = roundW(last.top - Math.max(inc, last.top * 0.05), inc, 'down');
@@ -283,8 +318,8 @@ function suggest(ex, hist, profile, opts) {
 
   /* Plateau check: no e1RM gain over the last 4 exposures while efforts were hard. */
   if (valid.length >= 4 && !flags.includes('convert') && !powerComp) {
-    const recent = valid.slice(0, 3).map(h => h.s.e1);
-    const base = valid[3].s.e1;
+    const recent = valid.slice(0, 3).map(h => h.s.score);
+    const base = valid[3].s.score;
     const hard = valid.slice(0, 3).every(h => h.s.effort >= 4);
     if (Math.max(...recent) <= base * 1.01 && hard && mode !== 'maintain') {
       out.weight = roundW(last.top * 0.9, inc, 'down');
@@ -388,6 +423,11 @@ function raiseMax(e1, valid, inc, today, body) {
   if (raised) m = (body + lim + inc) / HEAVY_TOP;
   return { e1: m, raised };
 }
+/* How the plan names the max it works from. am: real max in kg (0 = none), e1: the number used after raiseMax. */
+function maxTxt(e1, am, unit) {
+  if (!am) return `your estimated max (${fmt1(e1)} ${unit})`;
+  return e1 > am + 0.01 ? `${fmt1(e1)} ${unit}, a bit above your max of ${fmt1(am)} kg because recent heavy sets were easy` : `your max (${fmt1(am)} ${unit})`;
+}
 /* Performance mode, compound loaded lifts: prescribe by % of max (ACSM: 30–70% 1RM, reps × sets ≤ 24). */
 function applyPower(out, valid, ex, opts, M, inc, kind, profile) {
   if (!M.power || kind !== 'comp') return;
@@ -395,7 +435,8 @@ function applyPower(out, valid, ex, opts, M, inc, kind, profile) {
   const today = opts.today;
   const refs = valid.filter(h => daysBetween(h.date, today) <= 56).map(h => h.s.e1);
   refs.push(ex.base?.e1 || 0, opts.derived?.e1 || 0);
-  const seen = Math.max(...refs);
+  const am = planMax(valid, ex.base, today);
+  const seen = am || Math.max(...refs);
   if (!(seen > 0)) return;
   const { e1, raised } = raiseMax(seen, valid, inc, today, 0);
   const effs = valid.slice(0, 2).map(h => h.s.effort);
@@ -411,7 +452,7 @@ function applyPower(out, valid, ex, opts, M, inc, kind, profile) {
     out.rest = '3–4 min';
     out.target = '2–3';
     dropProg(out);
-    out.why.push(`Heavy: ${Math.round(hp * 1000) / 10}% of your estimated max (${fmt1(e1)} kg), ${out.sets} × 3 with about 2 reps left in each set. Full rest so every set is crisp.${raised ? ' Your last two heavy days were easy at the limit, so your estimated max goes up one step.' : keep > calc ? ' Same weight as your last heavy day, because it was on target.' : hp > 0.8 ? ' Your last two sessions felt easy, so the load moves up.' : hp < 0.8 ? ' Last time was hard, so it is a bit lighter.' : ''}`);
+    out.why.push(`Heavy: ${Math.round(hp * 1000) / 10}% of ${maxTxt(e1, am, 'kg')}, ${out.sets} × 3 with about 2 reps left in each set. Full rest so every set is crisp.${raised ? ` Your last two heavy days were easy at the limit, so ${am ? 'the weight' : 'your estimated max'} goes up one step.` : keep > calc ? ' Same weight as your last heavy day, because it was on target.' : hp > 0.8 ? ' Your last two sessions felt easy, so the load moves up.' : hp < 0.8 ? ' Last time was hard, so it is a bit lighter.' : ''}`);
     out.flags.push('power');
     return;
   }
@@ -422,7 +463,7 @@ function applyPower(out, valid, ex, opts, M, inc, kind, profile) {
   out.sets = Math.min(opts.sets || 5, Math.floor(24 / out.reps));
   out.weight = roundW(e1 * pct, inc, 'down');
   dropProg(out);
-  out.why.push(`Power: ${Math.round(pct * 100)}% of your estimated max (${fmt1(e1)} kg), ${out.sets} × ${out.reps} = ${out.sets * out.reps} total reps. Move every rep as fast as you can. End the set as soon as a rep is visibly slower than your first, even before the planned reps: fewer fast reps beat more slow ones, and a short set here doesn't count against you.${pct >= 0.65 ? ' Your last two sessions felt very easy, so the load moves up.' : effs[0] >= 3 ? ' Last time was hard, so it is a bit lighter to keep the reps fast.' : ''}`);
+  out.why.push(`Power: ${Math.round(pct * 100)}% of ${maxTxt(e1, am, 'kg')}, ${out.sets} × ${out.reps} = ${out.sets * out.reps} total reps. Move every rep as fast as you can. End the set as soon as a rep is visibly slower than your first, even before the planned reps: fewer fast reps beat more slow ones, and a short set here doesn't count against you.${pct >= 0.65 ? ' Your last two sessions felt very easy, so the load moves up.' : effs[0] >= 3 ? ' Last time was hard, so it is a bit lighter to keep the reps fast.' : ''}`);
   out.flags.push('power');
 }
 /* Bodyweight power lifts. Max is estimated on the whole load moved (body weight + added kg).
@@ -442,7 +483,10 @@ function applyPowerBw(out, valid, ex, opts, inc, profile) {
   let maxR = mr.length ? Math.max(...mr) : 0;
   if (!(maxR > 0)) return;
   let raised = false;
-  if (BW) { const r = raiseMax(BW * (1 + maxR / 30), valid, inc, today, BW); maxR = 30 * (r.e1 / BW - 1); raised = r.raised; }
+  /* Heavy days work from the real max once a weighted single is recorded; fast days count reps, so they keep the rep estimate. */
+  const added = BW && out.zoneLabel === 'Heavy' ? planMax(valid, ex.base, today) : 0;
+  const am = added ? BW + added : 0;
+  if (BW) { const r = raiseMax(am || BW * (1 + maxR / 30), valid, inc, today, BW); maxR = 30 * (r.e1 / BW - 1); raised = r.raised; }
   const effs = valid.slice(0, 2).map(h => h.s.effort);
   const easy = effs.length === 2 && effs.every(e => e <= (out.zoneLabel === 'Heavy' ? 2 : 1));
   const hardLast = effs.length && effs[0] >= (out.zoneLabel === 'Heavy' ? 4 : 3);
@@ -463,10 +507,10 @@ function applyPowerBw(out, valid, ex, opts, inc, profile) {
     if (keep > calc) hp = (BW + keep) / e1;
     if (add > 0) {
       out.weight = add; out.reps = 3;
-      out.why.push(`Heavy: body weight + ${fmt1(add)} kg is about ${fmt1(hp * 100)}% of your estimated max (${fmt1(e1)} kg in total), ${out.sets} × 3 with about 2 reps left. Full rest so every set is crisp.${hardLast ? ' Last time was hard, so it is a bit lighter.' : raised ? ' Your last two heavy days were easy at the limit, so your estimated max goes up one step.' : keep > calc ? ' Same weight as your last heavy day, because it was on target.' : easy ? ' Your last two heavy days felt easy, so the load moves up.' : ''}`);
+      out.why.push(`Heavy: body weight + ${fmt1(add)} kg is about ${fmt1(hp * 100)}% of ${maxTxt(e1, am, 'kg in total')}, ${out.sets} × 3 with about 2 reps left. Full rest so every set is crisp.${hardLast ? ' Last time was hard, so it is a bit lighter.' : raised ? ` Your last two heavy days were easy at the limit, so ${am ? 'the weight' : 'your estimated max'} goes up one step.` : keep > calc ? ' Same weight as your last heavy day, because it was on target.' : easy ? ' Your last two heavy days felt easy, so the load moves up.' : ''}`);
     } else {
       out.weight = 0; out.reps = clamp(Math.floor(maxR - 2), 1, 5);
-      out.why.push(`Heavy: your body weight alone is already about ${Math.round(BW / e1 * 100)}% of your estimated max, so no added weight yet. ${out.sets} × ${out.reps} with about 2 reps left.`);
+      out.why.push(`Heavy: your body weight alone is already about ${Math.round(BW / e1 * 100)}% of your ${am ? '' : 'estimated '}max, so no added weight yet. ${out.sets} × ${out.reps} with about 2 reps left.`);
     }
     return;
   }
@@ -631,9 +675,9 @@ function deloadStatus(sessions, profile, meta, today) {
   const dropped = [];
   for (const id of ids) {
     const h = histFor(done, id).map(x => ({ ...x, s: summarize(x) })).filter(x => x.s && !x.deload);
-    if (h.length < 4 || daysBetween(h[0].date, today) > 10 || !(h[0].s.e1 > 0)) continue;
-    const best = Math.max(...h.slice(1, 4).map(x => x.s.e1));
-    if (h[0].s.e1 < best * 0.95 && h[0].s.effort >= 4) dropped.push(id);
+    if (h.length < 4 || daysBetween(h[0].date, today) > 10 || !(h[0].s.score > 0)) continue;
+    const best = Math.max(...h.slice(1, 4).map(x => x.s.score));
+    if (h[0].s.score < best * 0.95 && h[0].s.effort >= 4) dropped.push(id);
   }
   if (dropped.length >= 2) reasons.push(`Performance dropped on ${dropped.length} exercises despite hard effort.`);
 
@@ -957,7 +1001,7 @@ function splitFrequency(days, freq) {
   return { per: f, low, missing };
 }
 
-if (typeof module !== 'undefined') module.exports = { HK_SPORT, HK_SKIP, SPORTS, parseHealth, healthFilter, healthKey, HK_FILTER, activitySessions, actEx, effortFromKcal, muscleStatus, MAP_MUSCLES, isJump, jumpPlan, exMuscles, muscleReady, nextSession, SPLITS, splitDays, dayOf, nextDay, muscleLast, recoveryWarnings, splitFrequency, MUSCLE_DEFAULT, MODES, EFFORT, EXP, suggest, deloadStatus, weeklySets, histFor, summarize, e1rm, roundW, daysBetween, addDays, fmtD, incFor };
+if (typeof module !== 'undefined') module.exports = { maxState, planMax, maxSoFar, HK_SPORT, HK_SKIP, SPORTS, parseHealth, healthFilter, healthKey, HK_FILTER, activitySessions, actEx, effortFromKcal, muscleStatus, MAP_MUSCLES, isJump, jumpPlan, exMuscles, muscleReady, nextSession, SPLITS, splitDays, dayOf, nextDay, muscleLast, recoveryWarnings, splitFrequency, MUSCLE_DEFAULT, MODES, EFFORT, EXP, suggest, deloadStatus, weeklySets, histFor, summarize, e1rm, roundW, daysBetween, addDays, fmtD, incFor };
 
 /*
  * Benchmark lifts and how other exercises relate to them.
@@ -1077,7 +1121,8 @@ function ceilingFor(id, profile, isReps) {
   }
   if (isReps) return id === 'pullup' ? pick(c) : null;
   const bw = +profile.bw || 0;
-  return bw ? pick(c) * ratio * bw : null;
+  /* The pull-up level is in reps: turn it into the total load (body weight + added kg). */
+  return !bw ? null : c === CEIL.pullup ? bw * (1 + pick(c) / 30) * ratio : pick(c) * ratio * bw;
 }
 function forecastFactors(profile) {
   const years = profile.years != null && profile.years !== '' ? +profile.years : EXP_YEARS[profile.exp] ?? 2;
