@@ -1,5 +1,5 @@
 /* Offline support: the app shell is cached; it is refreshed from the network whenever online. */
-const CACHE = 'trainlog-10b183acdc';
+const CACHE = 'trainlog-8f882262d2';
 const FILES = ['./', 'index.html', 'hosted.js', 'config.js', 'supabase.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

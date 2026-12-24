@@ -369,8 +369,9 @@ function syncBench() {
     let base = typed;
     if (best !== start) {
       base = { ...makeBase(ex, best.w, best.r, typed && typed.date > best.date ? typed.date : best.date), auto: true, typed, log: best.date };
-      /* A heavier set with fewer reps can work out to a lower estimated max; beating your benchmark never lowers it. */
-      if (typed && typed.e1 > base.e1) base.e1 = typed.e1;
+      /* A heavier set with fewer reps can work out to a lower estimated max; beating your benchmark never lowers it.
+         A single is your real max, so it does replace the estimate. */
+      if (best.r > 1 && typed && typed.e1 > base.e1) base.e1 = typed.e1;
       if (typed && typed.maxReps > base.maxReps) base.maxReps = typed.maxReps;
     }
     const key = b => b ? [!!b.auto, b.w || 0, b.r || 0, b.e1 || 0, b.maxReps || 0, b.date, b.log || ''].join() : '';
@@ -402,9 +403,9 @@ function benchFor(sessions, p) {
     const bw = +p.bw || 0;
     let fromH = null;
     if (h) {
-      const rir = EFFORT[h.s.effort].rir;
-      if (ex.equip === 'bodyweight') fromH = h.s.top > 0 ? (bw ? { e1: (bw + h.s.top) * (1 + (h.s.minR + rir) / 30) } : null) : { maxReps: Math.round(h.s.maxR + rir) };
-      else fromH = { e1: h.s.e1 };
+      const rir = h.s.top > 0 && h.s.minR === 1 ? 0 : EFFORT[h.s.effort].rir;
+      if (ex.equip === 'bodyweight') fromH = h.s.top > 0 ? (bw ? { e1: h.s.minR === 1 ? bw + h.s.top : (bw + h.s.top) * (1 + (h.s.minR + rir) / 30) } : null) : { maxReps: Math.round(h.s.maxR + rir) };
+      else fromH = { e1: actualMax(histFor(sessions, id), b, addDays(today(), -MAX_DAYS))?.w || h.s.e1 };
       if (fromH) fromH.date = h.date;
     }
     const pickB = b && (b.e1 > 0 || b.maxReps > 0) && (!fromH || b.date > fromH.date) ? b : fromH;
@@ -856,7 +857,14 @@ function finishSession() {
   let prs = 0;
   for (const e of entries) {
     const s = summarize(e);
-    const best = Math.max(0, ...histFor(prev, e.exId).map(h => summarize(h)?.e1 || 0));
+    const old = histFor(prev, e.exId).map(summarize).filter(Boolean);
+    if (actualMax([{ date: '', sets: e.sets }, ...histFor(prev, e.exId)], (exById(e.exId) || {}).base)) {
+      /* Real max known: a best is more weight, or the same weight for more reps. */
+      const w = Math.max(0, ...old.map(x => x.top)), reps = (x, k) => Math.max(0, ...x.sets.filter(y => (+y.w || 0) === k).map(y => y.r));
+      if (s && w > 0 && (s.top > w || (s.top === w && reps(e, w) > Math.max(...histFor(prev, e.exId).map(h => reps(h, w)))))) prs++;
+      continue;
+    }
+    const best = Math.max(0, ...old.map(x => x.e1));
     if (s && s.e1 > 0 && best > 0 && s.e1 > best) prs++;
   }
   put('s_' + id, { id, date: D.date || today(), readiness: D.readiness || 'ok', deload: !!D.deload, ...(D.zone != null ? { zone: D.zone } : {}), entries, savedAt: (S.sessions[id] || {}).savedAt || Date.now() });
@@ -879,6 +887,9 @@ function v_history() {
 function currentFor(id) {
   const ex = exById(id); if (!ex) return null;
   const p = P(), sessions = Object.values(S.sessions);
+  const logs = histFor(sessions, id), am = actualMax(logs, ex.base), body = ex.equip === 'bodyweight' ? +p.bw || 0 : 0;
+  if (am && (ex.equip !== 'bodyweight' || body)) return { ex, v: body + am.w, isReps: false, real: true, body, derived: false,
+    hist: maxSoFar(logs).filter(x => x.v > 0).map(x => ({ date: x.date, v: body + x.v })).reverse() };
   let b = resolver(sessions, p)(id), derived = !benchFor(sessions, p)(id);
   if (!b) { const d = deriveBase(ex, resolver(sessions, p), p); if (d) { b = { e1: d.e1 || 0, maxReps: d.maxReps || 0, date: d.date }; derived = true; } }
   if (!b) return null;
@@ -904,7 +915,7 @@ function forecastHtml(rows, compact) {
     const lo = x.isReps ? Math.round(x.f.lo) : Math.round(x.f.lo), hi = x.isReps ? Math.round(x.f.hi) : Math.round(x.f.hi);
     const gain = mid - now;
     return `<div class="fcr"><b>${esc(x.ex.name)}</b>
-      <div class="fcn"><span>${now}${u}<small>${x.isReps ? 'max reps now' : 'est. max now'}${x.derived ? ', estimated' : ''}</small></span><i aria-hidden="true">→</i><strong>${mid}${u}<small>in ${x.months} month${x.months > 1 ? 's' : ''}${gain > 0 ? `, +${f1(gain)}` : ''}</small></strong></div>
+      <div class="fcn"><span>${now}${u}<small>${x.isReps ? 'max reps now' : x.real ? `max now${x.body ? ', with body weight' : ''}` : 'est. max now'}${x.derived ? ', estimated' : ''}</small></span><i aria-hidden="true">→</i><strong>${mid}${u}<small>in ${x.months} month${x.months > 1 ? 's' : ''}${gain > 0 ? `, +${f1(gain)}` : ''}</small></strong></div>
       ${compact ? '' : `<p class="muted">Likely range ${lo}–${hi}${u}. Month by month: ${x.f.path.slice(1).map((v, i) => `${i + 1}: ${x.isReps ? Math.round(v) : r05(v)}`).join(' · ')}${x.f.trend != null ? '. Includes your own trend so far.' : ''}</p>
       ${x.f.level != null ? `<p class="muted">You're at ${Math.round(x.f.level * 100)}% of a world-class level for your body weight, so ${x.f.head >= 1 ? 'there is lots of room to grow' : x.f.head >= 0.5 ? 'gains come a bit slower' : 'each extra kilo is hard won'}.</p>` : ''}`}
     </div>`;
@@ -929,26 +940,30 @@ function v_progress() {
   const bw = ex.equip === 'bodyweight';
   const h = histFor(all, progEx).map(x => ({ ...x, s: summarize(x) })).filter(x => x.s);
   const useReps = bw && h.every(x => x.s.top === 0);
-  const val = x => useReps ? x.s.maxR : x.s.e1;
-  const cur = val(h[0]);
+  const am = useReps ? null : actualMax(h, ex.base);
+  const val = x => useReps ? x.s.maxR : am ? x.s.top : x.s.e1;
+  /* With a real max the chart shows how the heaviest weight has grown, otherwise one estimate per session. */
+  const pts = am ? maxSoFar(h).filter(x => x.v > 0).reverse() : h.map(x => ({ date: x.date, v: val(x) }));
+  const cur = am ? am.w : val(h[0]);
   const best = Math.max(...h.map(val));
-  const old = h.find(x => daysBetween(x.date, today()) >= 28);
-  const chg = old ? (cur - val(old)) / val(old) * 100 : null;
+  const old = pts.find(x => daysBetween(x.date, today()) >= 28);
+  const now = pts[0] ? pts[0].v : 0;
+  const chg = old && old.v > 0 ? (now - old.v) / old.v * 100 : null;
   const unit = useReps ? 'reps' : 'kg';
   const vol = weeklySets(all, exById, today());
   const M = MODES[P().mode];
   return fc + `<section><h2>Exercise history</h2>
   <label>Exercise <select id="progsel">${ids.map(i => `<option value="${esc(i)}"${i === progEx ? ' selected' : ''}>${esc(exById(i).name)}</option>`).join('')}</select></label>
     <div class="stats">
-      <div><b>${f1(cur)}<small> ${unit}</small></b><span>${useReps ? 'Best set, last session' : 'Estimated max, last session'}</span></div>
-      <div><b>${f1(best)}<small> ${unit}</small></b><span>All-time best</span></div>
+      <div><b>${f1(cur)}<small> ${unit}</small></b><span>${useReps ? 'Best set, last session' : am ? `Max${bw ? ', added weight' : ''}, ${am.typed ? 'from your benchmark' : esc(niceDate(am.date))}` : 'Estimated max, last session'}</span></div>
+      <div><b>${f1(am ? val(h[0]) : best)}<small> ${unit}</small></b><span>${am ? 'Heaviest set, last session' : 'All-time best'}</span></div>
       <div><b>${chg == null ? '–' : (chg >= 0 ? '+' : '') + chg.toFixed(1) + '%'}</b><span>vs 4+ weeks ago</span></div>
     </div>
-    <svg id="chart" role="img" aria-label="${esc(ex.name)} over time" data-u="${unit}" data-pts='${esc(JSON.stringify(h.slice().reverse().map(x => [x.date, +f1(val(x))])))}'></svg>
-    <p class="muted">${useReps ? 'Bodyweight only, so progress is shown as your best set.' : 'Estimated 1-rep max from your best set and how hard it felt (Epley formula with reps in reserve).'}</p>
+    <svg id="chart" role="img" aria-label="${esc(ex.name)} over time" data-u="${unit}" data-pts='${esc(JSON.stringify(pts.slice().reverse().map(x => [x.date, +f1(x.v)])))}'></svg>
+    <p class="muted">${useReps ? 'Bodyweight only, so progress is shown as your best set.' : am ? 'Your max is the heaviest weight you have recorded, whatever effort you rated. The chart shows how it has grown.' : 'No single rep recorded yet, so this is an estimated 1-rep max from your best set and how hard it felt (Epley formula with reps in reserve). Log a set of 1 rep and it becomes your real max.'}</p>
   </section>
   <section><h2>Last sessions</h2>
-  <table class="stack"><thead><tr><th>Date</th><th>Sets</th><th>Effort</th><th>${useReps ? 'Best' : 'Est. max'}</th></tr></thead><tbody>
+  <table class="stack"><thead><tr><th>Date</th><th>Sets</th><th>Effort</th><th>${useReps ? 'Best' : am ? 'Heaviest' : 'Est. max'}</th></tr></thead><tbody>
   ${h.slice(0, 10).map(x => `<tr><td>${esc(niceDate(x.date))}</td><td>${x.sets.filter(s => s.r > 0).map(s => esc(setTxt(s, bw))).join(', ')}</td><td>${x.effort}/5</td><td>${f1(val(x))}</td></tr>`).join('')}
   </tbody></table></section>
   <section><h2>Weekly sets per muscle</h2><p class="muted">Target for ${esc(M.label.toLowerCase())}: ${M.vol[0]}–${M.vol[1]}.</p>
@@ -1064,7 +1079,7 @@ function v_profile() {
   <ul>
     <li><b>Double progression.</b> Each goal has a rep range. You add reps at the same weight until every working set reaches the top of the range, then the weight goes up by your smallest jump and you work back up.</li>
     <li><b>Effort 1–5 is reps in reserve.</b> 1 is 5+ reps left, 3 is about 2 left, 5 is failure. Easy sessions progress faster, all-out sessions hold, and missed reps at max effort drop the weight slightly.</li>
-    <li><b>Estimated max.</b> Your best set plus reps in reserve gives an estimated 1-rep max (Epley). It converts weights when you change goals and tracks progress.</li>
+    <li><b>Your max.</b> Once you record a set of 1 rep, your max is the heaviest weight you have recorded for that exercise, whatever effort you rated. Until then it is estimated from your best set plus reps in reserve (Epley). Plans use the real max if the single is from the last 8 weeks, otherwise the estimate from recent sets.</li>
     <li><b>Time between sessions.</b> Under 48 hours: no progression. In Performance mode, if the last session with a lift was rated 4 or 5, the next one within 72 hours has one set fewer and no progression. 11–21 days: hold. 3–6 weeks: about 90%. 6–13 weeks: about 85% and one set fewer. Longer: restart around 75%.</li>
     <li><b>Deloads.</b> Suggested on a schedule (every ${EXP.beginner.deloadWeeks}/${EXP.intermediate.deloadWeeks}/${EXP.advanced.deloadWeeks} weeks for under 1 / 1–3 / 3+ years), when effort averages 4.2+ for two weeks, or when 2+ lifts drop 5% at hard effort. A deload halves the sets and takes off about 10%.</li>
     <li><b>Plateaus.</b> No gain over four hard sessions on one exercise resets it about 10% to build back up.</li>
